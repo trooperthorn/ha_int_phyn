@@ -36,6 +36,8 @@ from pytest_homeassistant.common import MockConfigEntry  # noqa: E402
 
 from custom_components.phyn.const import DOMAIN  # noqa: E402
 from custom_components.phyn.update_coordinator import (  # noqa: E402
+    MQTT_DOWN_RECONNECT_THRESHOLD,
+    MQTT_DOWN_RELOAD_THRESHOLD,
     STATE_FETCH_FAILURE_THRESHOLD,
     PhynDataUpdateCoordinator,
 )
@@ -304,3 +306,60 @@ async def test_token_refresh_tls_failure_is_not_converted(hass):
 
     with pytest.raises(BotocoreSSLError):
         await coordinator._async_update_data()
+
+
+# --- MQTT down watchdog -----------------------------------------------------
+
+
+def make_mqtt_down_coordinator(hass) -> PhynDataUpdateCoordinator:
+    coordinator = make_coordinator(hass, make_fake_device("aa"))
+    coordinator._push_topics.add("prd/app_subscriptions/aa")
+    coordinator.api_client.mqtt.is_connected.return_value = False
+    return coordinator
+
+
+async def test_mqtt_down_reconnects_in_place_before_reloading(hass, monkeypatch):
+    """The cheap in-place reconnect fires once, well before the reload tier."""
+    coordinator = make_mqtt_down_coordinator(hass)
+    reload = AsyncMock()
+    monkeypatch.setattr(hass.config_entries, "async_reload", reload)
+    ensure_connected = coordinator.api_client.mqtt.ensure_connected
+
+    for _ in range(MQTT_DOWN_RECONNECT_THRESHOLD - 1):
+        await coordinator._async_update_data()
+    ensure_connected.assert_not_called()
+
+    await coordinator._async_update_data()
+    ensure_connected.assert_called_once_with()
+
+    for _ in range(MQTT_DOWN_RELOAD_THRESHOLD - MQTT_DOWN_RECONNECT_THRESHOLD - 1):
+        await coordinator._async_update_data()
+    ensure_connected.assert_called_once_with()
+    reload.assert_not_called()
+
+    await coordinator._async_update_data()
+    await hass.async_block_till_done()
+    reload.assert_awaited_once_with(coordinator.config_entry.entry_id)
+
+
+async def test_mqtt_reconnect_request_error_is_contained(hass):
+    """A failing reconnect request is logged and the poll still succeeds."""
+    coordinator = make_mqtt_down_coordinator(hass)
+    coordinator.api_client.mqtt.ensure_connected.side_effect = RuntimeError("no loop")
+
+    for _ in range(MQTT_DOWN_RECONNECT_THRESHOLD):
+        await coordinator._async_update_data()
+
+    coordinator.api_client.mqtt.ensure_connected.assert_called_once_with()
+
+
+async def test_mqtt_reconnected_resets_down_cycles(hass):
+    """Once MQTT is back, the count starts over."""
+    coordinator = make_mqtt_down_coordinator(hass)
+    await coordinator._async_update_data()
+    coordinator.api_client.mqtt.is_connected.return_value = True
+    await coordinator._async_update_data()
+    coordinator.api_client.mqtt.is_connected.return_value = False
+    await coordinator._async_update_data()
+
+    coordinator.api_client.mqtt.ensure_connected.assert_not_called()

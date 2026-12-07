@@ -106,15 +106,22 @@ replayed.
 
 The Phyn Plus's realtime state arrives over the cloud MQTT feed. If MQTT
 stays disconnected while the REST API remains reachable, the coordinator
-counts consecutive down cycles and reloads the config entry once
-`MQTT_DOWN_RELOAD_THRESHOLD` is reached, to rebuild the MQTT client from
-scratch as a last resort.
+counts consecutive down cycles and recovers in two tiers:
 
-The threshold is intentionally high (about 10 minutes at 60-second poll
-intervals) because aiophyn's own reconnect loop is expected to recover the
-connection on its own well before the threshold fires. A full config entry
-reload is disruptive (it tears down and rebuilds all entities), so it is
-reserved for the case where the automatic reconnect has actually stalled.
+1. At `MQTT_DOWN_RECONNECT_THRESHOLD` (2 cycles) it calls aiophyn's
+   `ensure_connected()`, which starts a reconnect loop in place unless one is
+   already running or the client was disconnected on purpose. This costs a
+   fresh connection and re-subscribe, with no entity churn.
+2. At `MQTT_DOWN_RELOAD_THRESHOLD` (10 cycles) it reloads the config entry
+   to rebuild the MQTT client from scratch as a last resort.
+
+The reload threshold is intentionally high (about 10 minutes at 60-second
+poll intervals) because aiophyn's own reconnect loop, and the in-place
+reconnect, are expected to recover the connection well before it fires. A
+full config entry reload is disruptive (it tears down and rebuilds all
+entities), so it is reserved for the case where reconnecting has actually
+stalled. The reload resets the cycle count, so a failed reload is followed by
+another in-place reconnect before the next reload.
 
 When this path triggers, the coordinator logs the aiophyn MQTT client's
 private reconnect state-machine attributes (`connect_task`, `reconnect_evt`,

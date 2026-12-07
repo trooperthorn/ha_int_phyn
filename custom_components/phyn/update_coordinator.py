@@ -35,6 +35,7 @@ from .devices.pp import PhynPlusDevice
 from .devices.pw import PhynWaterSensorDevice
 from .push import async_resubscribe, async_subscribe, unacked_topics
 
+MQTT_DOWN_RECONNECT_THRESHOLD = 2
 MQTT_DOWN_RELOAD_THRESHOLD = 10
 STATE_FETCH_FAILURE_THRESHOLD = 3  # ~3 min at 60s polls before surfacing UpdateFailed
 
@@ -264,7 +265,7 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
 
         self._state_fetch_failures = 0
 
-        # Reload threshold is intentionally high, see docs/operations.md.
+        # Reconnect in place first, reload much later; see docs/operations.md.
         mqtt = self.api_client.mqtt
         await self._async_check_push_subscriptions()
         if self._push_topics and not mqtt.is_connected():
@@ -292,6 +293,12 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
                 disconnect_evt is not None,
                 len(getattr(mqtt, "pending_acks", {})),
             )
+            if self._mqtt_down_cycles == MQTT_DOWN_RECONNECT_THRESHOLD:
+                LOGGER.warning("Asking aiophyn to reconnect MQTT before resorting to a reload")
+                try:
+                    mqtt.ensure_connected()
+                except Exception as err:
+                    LOGGER.warning("MQTT reconnect request failed: %s", err)
             if (
                 self._mqtt_down_cycles >= MQTT_DOWN_RELOAD_THRESHOLD
                 and not self._reload_in_progress

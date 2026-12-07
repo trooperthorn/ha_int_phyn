@@ -18,6 +18,7 @@ from homeassistant.exceptions import (
     ConfigEntryNotReady,
 )
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import instance_id
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
@@ -50,6 +51,19 @@ _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 PLATFORMS = [Platform.BINARY_SENSOR, Platform.EVENT, Platform.SENSOR, Platform.SWITCH, Platform.UPDATE, Platform.VALVE]
+
+#: aiophyn bounds disconnect_and_wait() itself (10 s); this is a backstop.
+MQTT_DISCONNECT_TIMEOUT = 15
+
+
+async def _async_disconnect_mqtt(client: Any) -> None:
+    """Tear down the MQTT client without raising and without hanging."""
+    try:
+        await asyncio.wait_for(client.mqtt.disconnect_and_wait(), timeout=MQTT_DISCONNECT_TIMEOUT)
+    except TimeoutError:
+        _LOGGER.warning("Timed out waiting for MQTT disconnect; proceeding anyway")
+    except Exception as err:
+        _LOGGER.debug("Error disconnecting MQTT: %s", err)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -185,7 +199,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: PhynConfigEntry) -> bool
         return True
 
     session = async_get_clientsession(hass)
-    client_id = f"homeassistant-{hass.data['core.uuid']}-{entry.entry_id}"
+    # hass.data["core.uuid"] is only filled once something has called the
+    # instance_id helper, which may not have happened yet at startup.
+    client_id = f"homeassistant-{await instance_id.async_get(hass)}-{entry.entry_id}"
     try:
         client = await async_get_api(
             entry.data[CONF_USERNAME], entry.data[CONF_PASSWORD],
@@ -283,10 +299,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: PhynConfigEntry) -> bool
     except Exception:
         # Ensure MQTT is disconnected on any setup failure to avoid leaking
         # open connections across repeated failed setups.
-        try:
-            await asyncio.wait_for(client.mqtt.disconnect_and_wait(), timeout=15)
-        except Exception as err:
-            _LOGGER.debug("Error disconnecting MQTT after setup failure: %s", err)
+        await _async_disconnect_mqtt(client)
         raise
 
 
@@ -295,11 +308,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: PhynConfigEntry) -> boo
     runtime = getattr(entry, "runtime_data", None)
     if runtime is None:
         return True
-    client = runtime.client
-    try:
-        await asyncio.wait_for(client.mqtt.disconnect_and_wait(), timeout=15)
-    except TimeoutError:
-        _LOGGER.warning(
-            "Timed out waiting for MQTT disconnect during unload; proceeding anyway"
-        )
+    await _async_disconnect_mqtt(runtime.client)
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

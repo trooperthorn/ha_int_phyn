@@ -2,6 +2,40 @@
 
 Dated decisions with the alternative rejected and why.
 
+## 2026-12-07: Upstream fixes ported through upstream/main 14ba007
+
+The fork's code has diverged from jordanruthe/homeassistant-phyn, so each
+fix was ported by hand rather than cherry-picked.
+
+- Ported 31b88ce: the MQTT client ID reads the instance ID through
+  `instance_id.async_get`, because `hass.data["core.uuid"]` can be missing
+  at startup.
+- Ported cd8aad0: while the full REST fetch is skipped and the device reads
+  offline, `online_status` alone is re-read every poll. It lives in the base
+  device rather than only the Phyn Plus, so every model shares one path.
+- Ported from 10e4409: one bounded, non-raising MQTT teardown for setup
+  failure and unload. Skipped its consumption comment, which the fork
+  already covers.
+- Ported from 10e4409 and 9d08a3d: `aiophyn==2026.11.1`, the newest release
+  and the one upstream targets. The pin stays exact. Sign-in transport
+  errors now arrive wrapped in `RequestError`, so `_is_unreachable` checks
+  the wrapper's cause for botocore errors and timeouts too. aiophyn dropped
+  its `pycognito<2023` pin, so the test install no longer needs
+  `--no-deps`, and CI reads the aiophyn requirement from `manifest.json`
+  (keeping it out of `requirements_test.txt`, where Dependabot would bump
+  the test copy alone).
+- Ported from 9d08a3d: the in-place MQTT reconnect (`ensure_connected()`)
+  after two down cycles, ahead of the reload at ten. The fork had only
+  the reload.
+- Skipped from 9d08a3d: version, `hacs.json` and CI changes (the fork has
+  its own release automation and harness), the `translation_key` change
+  (an entity naming change rather than a fix, which needs its own review
+  against the fork's `strings.json`), and its test files, which target
+  upstream's layout.
+
+Rejected: merging upstream/main, which would conflict throughout the
+fork's own `push.py`, `jnap.py` and `devices/` layout.
+
 ## 2026-12-07: Manifest categories and connectivity
 
 `categories` is `water.meters_leak_detection`: the Phyn Plus and Phyn Classic
@@ -88,7 +122,8 @@ provides `config_entry`, and explicit storage is the deprecated pattern
 
 `aiophyn==2026.6.4` replaces the `>=` floor so installs are reproducible. The
 test install still passes `--no-deps` because the library's own `pycognito`
-pin conflicts with `hass-nabucasa`; see `docs/operations.md`.
+pin conflicts with `hass-nabucasa`; see `docs/operations.md`. (Superseded
+2026-12-07: aiophyn 2026.11.1 no longer has that pin.)
 
 ## 2026-09-04: percentage units use `UnitOfRatio.PERCENTAGE`
 

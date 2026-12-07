@@ -7,10 +7,8 @@ PyYAML>=6.0
 ruff==0.16.5
 mypy==2.3.1
 
-# aiophyn is intentionally not listed here. Its metadata pins
-# pycognito<2023.0.0, which conflicts with hass-nabucasa (pulled in by
-# homeassistant) pinning pycognito==2024.5.1. In practice aiophyn works
-# against the newer pycognito (every current Home Assistant install already
-# resolves it that way), so install aiophyn with --no-deps after this file:
+# aiophyn is not listed here, so the version under test is always the one
+# manifest.json ships and Dependabot cannot move one without the other.
+# Install it from the manifest after this file:
 #   pip install -r requirements_test.txt
-#   pip install --no-deps aiophyn==2026.6.4
+#   pip install "$(python scripts/manifest_requirement.py aiophyn)"

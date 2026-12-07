@@ -26,8 +26,11 @@ are; the coordinator is the one place that classifies them:
 - `RequestError` and timeouts are transient. Devices that succeeded keep
   their fresh state, and `UpdateFailed` (entities unavailable) is raised only
   after `STATE_FETCH_FAILURE_THRESHOLD` (3) failed polls in a row.
-- botocore transport errors from a token refresh (no connection, a dropped
-  connection, or a timeout to the sign-in service) are transient too.
+- Token refresh failures that never reached the sign-in service (no
+  connection, a dropped connection, or a timeout) are transient too. Since
+  aiophyn 2026.11.1 they arrive as `RequestError` wrapping the botocore
+  error, or wrapping a `TimeoutError` when a sign-in call passes aiophyn's
+  30-second bound.
 - Anything else is re-raised as unexpected.
 
 When the threshold is reached and the Phyn cloud gave no answer (a timeout,
@@ -35,9 +38,11 @@ or a connection that could not be made or was dropped), the coordinator
 raises `UpdateFailedUnreachable` (core 2026.12), which core logs once at info
 level. An HTTP error status, an unusable reply, or a TLS failure (certificate
 verification included) means the cloud answered, so it stays `UpdateFailed`
-and is logged at error level. aiophyn wraps aiohttp errors in `RequestError`,
-so the coordinator checks that wrapper's direct cause: an aiohttp
-`ClientConnectionError` other than `ClientSSLError` is no answer. A TLS error
+and is logged at error level. aiophyn wraps aiohttp and botocore errors in
+`RequestError`, so the coordinator checks that wrapper's direct cause: a
+timeout, an aiohttp `ClientConnectionError` other than `ClientSSLError`, or a
+botocore `ConnectionError` or `HTTPClientError` other than its `SSLError` is
+no answer. A TLS error
 after the handshake arrives as a `ClientOSError` and counts as a dropped
 connection. When devices fail differently in one poll, a failure where the
 cloud answered is reported over one where it did not.
@@ -63,6 +68,17 @@ and `serial_number`, so on a busy push feed or with local polling those went
 stale indefinitely (an installed firmware update kept showing as pending).
 REST state is now also fetched whenever the last REST fetch is older than
 `CLOUD_STATE_MAX_AGE` (10 minutes).
+
+`online_status` cannot wait that long: a poll that caught the device between
+two cloud sessions read it offline, and with pushes flowing that read stuck
+for up to `CLOUD_STATE_MAX_AGE`. So while the full fetch is skipped and the
+device reads offline, every poll re-reads REST state and takes only
+`online_status` from it, since the rest of that payload can be older than the
+live push values. The partial read does not reset the max-age clock, and a
+failed re-read is logged at debug level and tried again next poll (an
+authentication failure still propagates). This lives in the base device, so
+every model gets it, though in practice only the Phyn Plus skips the full
+fetch.
 
 On a Phyn Plus the REST request runs outside the state lock, so pushes and
 local polls no longer wait behind a cloud round trip. If one of them writes
@@ -90,15 +106,22 @@ replayed.
 
 The Phyn Plus's realtime state arrives over the cloud MQTT feed. If MQTT
 stays disconnected while the REST API remains reachable, the coordinator
-counts consecutive down cycles and reloads the config entry once
-`MQTT_DOWN_RELOAD_THRESHOLD` is reached, to rebuild the MQTT client from
-scratch as a last resort.
+counts consecutive down cycles and recovers in two tiers:
 
-The threshold is intentionally high (about 10 minutes at 60-second poll
-intervals) because aiophyn's own reconnect loop is expected to recover the
-connection on its own well before the threshold fires. A full config entry
-reload is disruptive (it tears down and rebuilds all entities), so it is
-reserved for the case where the automatic reconnect has actually stalled.
+1. At `MQTT_DOWN_RECONNECT_THRESHOLD` (2 cycles) it calls aiophyn's
+   `ensure_connected()`, which starts a reconnect loop in place unless one is
+   already running or the client was disconnected on purpose. This costs a
+   fresh connection and re-subscribe, with no entity churn.
+2. At `MQTT_DOWN_RELOAD_THRESHOLD` (10 cycles) it reloads the config entry
+   to rebuild the MQTT client from scratch as a last resort.
+
+The reload threshold is intentionally high (about 10 minutes at 60-second
+poll intervals) because aiophyn's own reconnect loop, and the in-place
+reconnect, are expected to recover the connection well before it fires. A
+full config entry reload is disruptive (it tears down and rebuilds all
+entities), so it is reserved for the case where reconnecting has actually
+stalled. The reload resets the cycle count, so a failed reload is followed by
+another in-place reconnect before the next reload.
 
 When this path triggers, the coordinator logs the aiophyn MQTT client's
 private reconnect state-machine attributes (`connect_task`, `reconnect_evt`,
@@ -109,8 +132,9 @@ part of aiophyn's public API and may not exist in every version.
 
 aiophyn's `connect()` returns when the socket opens, before the broker's
 CONNACK, and paho drops a subscribe sent in that window without an error.
-aiophyn records a topic in `mqtt.topics` only when its SUBACK arrives and
-re-subscribes only those topics on reconnect, so an early subscribe was lost
+Before 2026.11.1, aiophyn recorded a topic in `mqtt.topics` only when its
+SUBACK arrived and re-subscribed only those topics on reconnect (2026.11.1
+records it when the subscribe is sent), so an early subscribe was lost
 for the life of the client: diagnostics showed `subscribed_topics: 0` and one
 pending ack per device, and every push-only sensor (Water Flowing, Total
 Water Usage, Last Realtime Update) stayed `unknown`.

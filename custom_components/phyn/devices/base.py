@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-from aiophyn.errors import AuthenticationError
+from aiophyn.errors import AuthenticationError, RequestError
 from homeassistant.helpers.device_registry import format_mac
 
 from ..const import (
@@ -342,11 +342,38 @@ class PhynDevice:
         self._device_state["last_updated"] = math.floor(now)
         self._rest_state_ts = now
 
+    async def _fetch_online_status(self) -> dict[str, Any] | None:
+        """Re-read ``online_status`` while the full REST fetch is skipped.
+
+        Availability follows ``online_status``, which only REST carries. When
+        pushes or local polls keep the full fetch skipped, an offline status
+        read between two cloud sessions would otherwise stick until
+        CLOUD_STATE_MAX_AGE. While the device reads offline, ask REST again and
+        return only that key: the rest of the REST payload can be older than
+        the live values and must not overwrite them. A failed request is
+        logged and skipped; the next poll tries again.
+        """
+        if self._device_state.get("online_status", {}).get("v", "online") == "online":
+            return None
+        try:
+            state: dict[str, Any] = await self._coordinator.api_client.device.get_state(
+                self._phyn_device_id
+            )
+        except RequestError as err:
+            LOGGER.debug("Could not re-check online status of %s: %s", self._phyn_device_id, err)
+            return None
+        online_status = state.get("online_status")
+        return online_status if isinstance(online_status, dict) else None
+
     async def _update_device_state(self, *_) -> None:
         """Update the device state from the API."""
         data = await self._fetch_device_state()
         if data is not None:
             self._merge_device_state(data)
+            return
+        online_status = await self._fetch_online_status()
+        if online_status is not None:
+            self._device_state["online_status"] = online_status
 
     async def _run_if_due(
         self, key: str, interval: timedelta, func: Callable[[], Awaitable[None]]

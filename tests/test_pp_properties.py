@@ -4,6 +4,7 @@ Covers the sources/shapes each sensor accepts so push-fed sensors don't sit
 at "unknown" when only REST or local data is available. Requires
 homeassistant + aiophyn importable (CI installs both); skipped otherwise.
 """
+import math
 import sys
 import time
 from pathlib import Path
@@ -311,6 +312,97 @@ async def test_push_does_not_suppress_rest_state_forever():
     await device.on_device_update(device.id, {"flow": {"v": 1.0}})
     await device._update_device_state()
     assert api.get_state.await_count == 2
+
+
+def _offline_with_live_push(device, api):
+    """Put *device* in the state the fix targets: REST read offline, push fresh."""
+    device._device_state["online_status"] = {"v": "offline", "ts": 1}
+    device._device_state["last_updated"] = math.floor(time.time())
+    device._rest_state_ts = time.time()
+    api.get_state = AsyncMock(
+        return_value={
+            "online_status": {"v": "online", "ts": 2},
+            "flow": {"mean": 9.9, "ts": 1},
+            "fw_version": "300",
+        }
+    )
+
+
+async def test_offline_status_rechecked_while_push_flows():
+    """A stale offline read does not stick while pushes skip the REST fetch.
+
+    Only online_status is taken from the re-read; the other REST fields can
+    be older than the live push values and must not replace them.
+    """
+    device, api = _api_device()
+    await device.on_device_update(device.id, {"flow": {"v": 1.5}})
+    _offline_with_live_push(device, api)
+    rest_ts = device._rest_state_ts
+
+    await device._update_device_state()
+
+    assert api.get_state.await_count == 1
+    assert device._device_state["online_status"] == {"v": "online", "ts": 2}
+    assert device.online is True
+    assert device._device_state["flow"] == {"v": 1.5}
+    assert "fw_version" not in device._device_state
+    # A partial read is not a full REST fetch: the max-age clock is unchanged.
+    assert device._rest_state_ts == rest_ts
+
+
+async def test_online_status_not_rechecked_when_online():
+    """While the device reads online and pushes flow, REST stays skipped."""
+    device, api = _api_device()
+    _offline_with_live_push(device, api)
+    device._device_state["online_status"] = {"v": "online", "ts": 1}
+
+    await device._update_device_state()
+
+    assert api.get_state.await_count == 0
+
+
+async def test_online_recheck_failure_is_skipped():
+    """A failed re-check keeps the last status and does not fail the poll."""
+    from aiophyn.errors import RequestError
+
+    device, api = _api_device()
+    _offline_with_live_push(device, api)
+    api.get_state = AsyncMock(side_effect=RequestError("boom"))
+
+    await device._update_device_state()
+
+    assert device._device_state["online_status"] == {"v": "offline", "ts": 1}
+
+
+async def test_online_recheck_auth_error_propagates():
+    """An authentication failure still reaches the coordinator's reauth path."""
+    from aiophyn.errors import AuthenticationError
+
+    device, api = _api_device()
+    _offline_with_live_push(device, api)
+    api.get_state = AsyncMock(side_effect=AuthenticationError("denied"))
+
+    with pytest.raises(AuthenticationError):
+        await device._update_device_state()
+
+
+async def test_classic_device_rechecks_offline_status():
+    """The re-check lives in the base device, so every model gets it."""
+    from datetime import timedelta
+
+    from custom_components.phyn.devices.pc import PhynClassicDevice
+
+    coordinator = MagicMock()
+    coordinator.config_entry.options = {}
+    coordinator.update_interval = timedelta(seconds=60)
+    device = PhynClassicDevice(coordinator, "home1", "28f537ddeeff", "PC1")
+    api = coordinator.api_client.device
+    _offline_with_live_push(device, api)
+
+    await device._update_device_state()
+
+    assert device._device_state["online_status"] == {"v": "online", "ts": 2}
+    assert "fw_version" not in device._device_state
 
 
 async def test_push_during_rest_fetch_wins():

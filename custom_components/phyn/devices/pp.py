@@ -712,11 +712,16 @@ class PhynPlusDevice(PhynDevice):
         The request runs outside ``_state_lock`` so realtime pushes and local
         polls are not held up behind a cloud round trip. If one of them wrote
         state while the request was in flight, its keys are newer than the
-        REST payload's and are kept.
+        REST payload's and are kept. When the full fetch is skipped, an
+        offline ``online_status`` is still re-read on its own.
         """
         generation = self._rt_generation
         state_data = await self._fetch_device_state()
         if state_data is None:
+            online_status = await self._fetch_online_status()
+            if online_status is not None:
+                async with self._state_lock:
+                    self._device_state["online_status"] = online_status
             return
         async with self._state_lock:
             if self._rt_generation != generation:

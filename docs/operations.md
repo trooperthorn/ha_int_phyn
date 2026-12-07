@@ -64,6 +64,17 @@ stale indefinitely (an installed firmware update kept showing as pending).
 REST state is now also fetched whenever the last REST fetch is older than
 `CLOUD_STATE_MAX_AGE` (10 minutes).
 
+`online_status` cannot wait that long: a poll that caught the device between
+two cloud sessions read it offline, and with pushes flowing that read stuck
+for up to `CLOUD_STATE_MAX_AGE`. So while the full fetch is skipped and the
+device reads offline, every poll re-reads REST state and takes only
+`online_status` from it, since the rest of that payload can be older than the
+live push values. The partial read does not reset the max-age clock, and a
+failed re-read is logged at debug level and tried again next poll (an
+authentication failure still propagates). This lives in the base device, so
+every model gets it, though in practice only the Phyn Plus skips the full
+fetch.
+
 On a Phyn Plus the REST request runs outside the state lock, so pushes and
 local polls no longer wait behind a cloud round trip. If one of them writes
 while the request is in flight, its keys (`REALTIME_STATE_KEYS`) are newer

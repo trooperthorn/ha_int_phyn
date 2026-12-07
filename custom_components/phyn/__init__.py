@@ -18,6 +18,7 @@ from homeassistant.exceptions import (
     ConfigEntryNotReady,
 )
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import instance_id
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
@@ -185,7 +186,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: PhynConfigEntry) -> bool
         return True
 
     session = async_get_clientsession(hass)
-    client_id = f"homeassistant-{hass.data['core.uuid']}-{entry.entry_id}"
+    # hass.data["core.uuid"] is only filled once something has called the
+    # instance_id helper, which may not have happened yet at startup.
+    client_id = f"homeassistant-{await instance_id.async_get(hass)}-{entry.entry_id}"
     try:
         client = await async_get_api(
             entry.data[CONF_USERNAME], entry.data[CONF_PASSWORD],

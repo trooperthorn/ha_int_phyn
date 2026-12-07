@@ -91,6 +91,7 @@ class PhynFlowState(PhynEntity, SensorEntity):
     #_attr_device_class = SensorDeviceClass.WATER
 
     _device: PhynPlusDevice
+    realtime_keys = frozenset({"flow_state"})
 
     def __init__(self, device: PhynPlusDevice) -> None:
         """Initialize the water flow state sensor."""
@@ -119,6 +120,7 @@ class PhynLeakTestSensor(PhynEntity, BinarySensorEntity):
     _attr_device_class = BinarySensorDeviceClass.RUNNING
 
     _device: PhynPlusDevice
+    realtime_keys = frozenset({"sov_status"})
 
     def __init__(self, device: PhynPlusDevice) -> None:
         """Initialize the leak test sensor."""
@@ -167,6 +169,7 @@ class PhynScheduledLeakTestEnabledSwitch(PhynSwitchEntity):
     """Switch class for the Phyn Away Mode."""
 
     _device: PhynPlusDevice
+    realtime_keys = frozenset({"scheduler_enable"})
 
     def __init__(self, device: PhynPlusDevice) -> None:
         """Initialize the Phyn Away Mode switch."""
@@ -261,6 +264,7 @@ class PhynConsumptionSensor(PhynEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.WATER
 
     _device: PhynPlusDevice
+    realtime_keys = frozenset({"consumption"})
 
     def __init__(self, device: PhynPlusDevice) -> None:
         """Initialize the daily water usage sensor."""
@@ -284,6 +288,7 @@ class PhynCurrentFlowRateSensor(PhynEntity, SensorEntity):
     _attr_native_unit_of_measurement = UnitOfVolumeFlowRate.GALLONS_PER_MINUTE
 
     _device: PhynPlusDevice
+    realtime_keys = frozenset({"flow"})
 
     def __init__(self, device: PhynPlusDevice) -> None:
         """Initialize the flow rate sensor."""
@@ -303,6 +308,7 @@ class PhynValve(PhynEntity, ValveEntity):
     """ValveEntity for the Phyn valve."""
 
     _device: PhynPlusDevice
+    realtime_keys = frozenset({"sov_status"})
 
     def __init__(self, device: PhynPlusDevice) -> None:
         """Initialize the Phyn Valve."""

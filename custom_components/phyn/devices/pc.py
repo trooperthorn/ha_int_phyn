@@ -1,15 +1,12 @@
 """Support for Phyn Classic Water Monitor sensors."""
 from __future__ import annotations
 
-from asyncio import timeout
 from typing import TYPE_CHECKING, Any
 
 import homeassistant.util.dt as dt_util
-from aiophyn.errors import RequestError
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
-from homeassistant.helpers.update_coordinator import UpdateFailed
 
-from ..const import LOGGER
+from ..const import FIRMWARE_REFRESH_INTERVAL, LOGGER
 from ..entities.base import (
     PhynAlertEvent,
     PhynAlertSensor,
@@ -52,7 +49,6 @@ class PhynClassicDevice(PhynDevice):
             "cold_line_num": None,
             "hot_line_num": None,
         }
-        self._away_mode: dict[str, Any] = {}
         self._water_usage: dict[str, Any] = {}
         self._last_known_valve_state: bool = True
 
@@ -75,22 +71,19 @@ class PhynClassicDevice(PhynDevice):
             PhynPressureSensor(self, "pressure2", "Average cold water pressure", "current_psi2"),
         ]
 
-    async def async_update_data(self):
-        """Update data via library."""
-        try:
-            async with timeout(20):
-                await self._update_device_state()
-                await self._update_alerts()
-                await self._update_alert_events()
-                await self._update_consumption_data()
+    async def async_update_data(self) -> None:
+        """Update data via library.
 
-                #Update every hour
-                if self._update_count % 60 == 0:
-                    await self._update_firmware_information()
-
-                self._update_count += 1
-        except (RequestError) as error:
-            raise UpdateFailed(error) from error
+        Errors propagate to the coordinator, which decides whether they are
+        transient.
+        """
+        await self._update_device_state()
+        await self._update_alerts()
+        await self._update_alert_events()
+        await self._update_consumption_data()
+        await self._run_if_due(
+            "firmware", FIRMWARE_REFRESH_INTERVAL, self._update_firmware_information
+        )
 
     @property
     def alert_battery(self) -> bool:

@@ -75,7 +75,7 @@ def build_request(host: str, action: str, payload: dict | None = None) -> bytes:
     return headers.encode() + body
 
 
-def _parse_content_length(header_block: bytes) -> int | None:
+def _parse_content_length(header_block: bytes | bytearray) -> int | None:
     """Return the Content-Length from a raw header block, tolerating junk lines.
 
     The firmware's debug line is LF-terminated, so splitting on CRLF alone
@@ -104,7 +104,7 @@ async def _read_response(
     firmware's pipelined second response or on a connection it forgets to
     close.
     """
-    raw = b""
+    raw = bytearray()
     body_start = -1
     content_length: int | None = None
     while len(raw) < limit:
@@ -120,7 +120,7 @@ async def _read_response(
             content_length = _parse_content_length(raw[:header_end])
         if content_length is not None and len(raw) >= body_start + content_length:
             break
-    return raw
+    return bytes(raw)
 
 
 def parse_response(raw: bytes) -> dict[str, Any]:

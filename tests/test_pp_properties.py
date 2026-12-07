@@ -267,9 +267,199 @@ async def test_local_scheduler_held_after_cloud_write():
     """A device that has not synced yet cannot undo a cloud toggle."""
     device = make_device()
     device._coordinator.api_client.device.set_device_preferences = AsyncMock()
-    await device.set_scheduler_enabled(True)
+    await device.set_device_preference("scheduler_enable", "true")
     await _apply(device, {"scheduler_enable": False})
     assert device.scheduled_leak_test_enabled is True
     device._scheduler_set_ts -= 61
     await _apply(device, {"scheduler_enable": False})
     assert device.scheduled_leak_test_enabled is False
+
+
+# --- REST state freshness and update cadence ---
+
+
+def _api_device():
+    from datetime import timedelta
+
+    device = make_device()
+    device._coordinator.update_interval = timedelta(seconds=60)
+    api = device._coordinator.api_client.device
+    api.get_state = AsyncMock(return_value={"fw_version": "100"})
+    api.get_consumption = AsyncMock(return_value={})
+    api.get_autoshuftoff_status = AsyncMock(return_value={})
+    api.get_device_preferences = AsyncMock(return_value=[])
+    api.get_health_tests = AsyncMock(return_value={"data": []})
+    api.get_latest_firmware_info = AsyncMock(return_value=[{}])
+    return device, api
+
+
+async def test_push_does_not_suppress_rest_state_forever():
+    """Fields only REST carries (fw_version) still refresh while pushes flow."""
+    from custom_components.phyn.const import CLOUD_STATE_MAX_AGE
+
+    device, api = _api_device()
+    await device._update_device_state()
+    assert api.get_state.await_count == 1
+
+    # A push stamps last_updated; REST is fresh, so no fetch.
+    await device.on_device_update(device.id, {"flow": {"v": 1.0}})
+    await device._update_device_state()
+    assert api.get_state.await_count == 1
+
+    # Once the last REST fetch is older than the max age, fetch despite pushes.
+    device._rest_state_ts -= CLOUD_STATE_MAX_AGE.total_seconds()
+    await device.on_device_update(device.id, {"flow": {"v": 1.0}})
+    await device._update_device_state()
+    assert api.get_state.await_count == 2
+
+
+async def test_push_during_rest_fetch_wins():
+    """A push that lands while REST is in flight is newer and must be kept.
+
+    Also proves the REST request runs outside the state lock: the push
+    handler takes the lock, so holding it during the fetch would deadlock.
+    """
+    device, api = _api_device()
+
+    async def get_state(_device_id):
+        await device.on_device_update(device.id, {"sov_state": "Close"})
+        return {"sov_status": {"v": "Open"}, "fw_version": "200"}
+
+    api.get_state = AsyncMock(side_effect=get_state)
+    await device._update_device_state()
+    assert device._device_state["sov_status"] == {"v": "Close"}
+    assert device._device_state["fw_version"] == "200"
+    assert device.valve_open is False
+
+
+async def test_slow_data_refreshes_on_wall_clock_cadence():
+    device, api = _api_device()
+    await device.async_update_data()
+    await device.async_update_data()
+    assert api.get_consumption.await_count == 2
+    assert api.get_autoshuftoff_status.await_count == 1
+    assert api.get_device_preferences.await_count == 1
+    assert api.get_health_tests.await_count == 1
+    assert api.get_latest_firmware_info.await_count == 1
+
+
+async def test_failed_slow_fetch_retries_next_cycle_and_propagates():
+    from aiophyn.errors import RequestError
+
+    device, api = _api_device()
+    api.get_latest_firmware_info = AsyncMock(side_effect=[RequestError("boom"), [{}]])
+    with pytest.raises(RequestError):
+        await device.async_update_data()
+    await device.async_update_data()
+    assert api.get_latest_firmware_info.await_count == 2
+
+
+# --- targeted entity writes, alert-ID memory, health-test retention ---
+
+
+def _track_writes(device):
+    """Mark every entity added to hass and record which ones get written."""
+    written: list = []
+    for entity in device.entities:
+        entity.hass = MagicMock()
+        entity.async_write_ha_state = (lambda e=entity: written.append(e))
+    return written
+
+
+async def test_push_writes_only_entities_whose_keys_changed():
+    from custom_components.phyn.entities.base import PhynPressureSensor, PhynTimestampSensor
+    from custom_components.phyn.entities.pp import PhynCurrentFlowRateSensor
+
+    device = make_device()
+    written = _track_writes(device)
+    await device.on_device_update(device.id, {"flow": {"v": 1.5}})
+    kinds = {type(e) for e in written}
+    assert PhynCurrentFlowRateSensor in kinds
+    assert PhynTimestampSensor in kinds  # last realtime update
+    assert PhynPressureSensor not in kinds
+    assert len(written) < len(device.entities)
+
+    # The same value again changes nothing but the push timestamp.
+    written.clear()
+    await device.on_device_update(device.id, {"flow": {"v": 1.5}})
+    assert {type(e) for e in written} == {PhynTimestampSensor}
+
+
+async def test_local_poll_writes_only_changed_entities():
+    from custom_components.phyn.entities.base import PhynPressureSensor
+
+    device = make_device()
+    await _apply(device, {"sensor_pressure_1": 44.0, "sensor_temperature_1": 60.0})
+    written = _track_writes(device)
+    await _apply(device, {"sensor_pressure_1": 45.0, "sensor_temperature_1": 60.0})
+    assert [type(e) for e in written] == [PhynPressureSensor]
+
+
+async def test_local_scheduler_change_writes_switch():
+    from custom_components.phyn.entities.pp import PhynScheduledLeakTestEnabledSwitch
+
+    device = make_device()
+    written = _track_writes(device)
+    await _apply(device, {"scheduler_enable": True})
+    assert [type(e) for e in written] == [PhynScheduledLeakTestEnabledSwitch]
+
+
+async def test_local_recovery_writes_every_entity():
+    device = make_device()
+    device._local_client = MagicMock()
+    device._local_client.get_attributes = AsyncMock(
+        return_value={"product": {"sensor_pressure_1": 44.0}, "stats": {}}
+    )
+    written = _track_writes(device)
+    await device._async_local_poll()
+    assert set(map(id, written)) == set(map(id, device.entities))
+
+
+async def test_seen_alert_ids_are_bounded_and_keep_window():
+    from custom_components.phyn.devices.base import SEEN_ALERT_IDS_MAX
+
+    device = make_device()
+    assert device._remember_alert_id("keep") is False
+    for index in range(SEEN_ALERT_IDS_MAX * 2):
+        device._remember_alert_id(f"id{index}")
+        # "keep" stays in the alert window, so it is refreshed every poll.
+        assert device._remember_alert_id("keep") is True
+    assert len(device._seen_alert_ids) == SEEN_ALERT_IDS_MAX
+    assert "keep" in device._seen_alert_ids
+    assert "id0" not in device._seen_alert_ids
+
+
+async def test_new_alert_dispatched_once():
+    device = make_device()
+    device._coordinator._alert_latest_by_home = {"home1": []}
+    await device._update_alert_events()  # seed
+    alert = {"id": "a1", "device_id": device.id, "alert_type": "leak"}
+    device._coordinator._alert_latest_by_home = {"home1": [alert]}
+    received: list = []
+    device.add_alert_listener(received.append)
+    await device._update_alert_events()
+    await device._update_alert_events()
+    assert received == [alert]
+
+
+async def test_health_test_error_keeps_last_result():
+    from aiophyn.errors import RequestError
+
+    device = make_device()
+    api = device._coordinator.api_client.device
+    api.get_health_tests = AsyncMock(return_value={"data": [{"end_time": 5, "is_leak": False}]})
+    await device._update_device_health_tests()
+    api.get_health_tests = AsyncMock(side_effect=RequestError("boom"))
+    await device._update_device_health_tests()
+    assert device._latest_health_test == {"end_time": 5, "is_leak": False}
+
+
+async def test_health_test_auth_error_propagates():
+    from aiophyn.errors import AuthenticationError
+
+    device = make_device()
+    device._coordinator.api_client.device.get_health_tests = AsyncMock(
+        side_effect=AuthenticationError("nope")
+    )
+    with pytest.raises(AuthenticationError):
+        await device._update_device_health_tests()

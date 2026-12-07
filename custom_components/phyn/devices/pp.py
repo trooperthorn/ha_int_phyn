@@ -3,24 +3,26 @@ from __future__ import annotations
 
 import math
 import time
-from asyncio import Lock, timeout
+from asyncio import Lock
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import homeassistant.util.dt as dt_util
-from aiophyn.errors import RequestError
+from aiophyn.errors import AuthenticationError
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.event import async_track_time_interval
-from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from ..const import (
     CONF_LOCAL_HOSTS,
     CONF_LOCAL_POLL_INTERVAL,
     DEFAULT_LOCAL_POLL_INTERVAL,
+    FIRMWARE_REFRESH_INTERVAL,
     FLOW_MEAN_MAX_AGE,
+    HEALTH_TEST_REFRESH_INTERVAL,
     LOCAL_FAILURE_THRESHOLD,
     LOGGER,
+    SETTINGS_REFRESH_INTERVAL,
 )
 from ..entities.base import (
     PhynAlertEvent,
@@ -72,6 +74,19 @@ LOCAL_SOV_STATE_MAP: dict[str, str] = {
 #: cannot flip the switch back.
 SCHEDULER_LOCAL_HOLD_SECONDS = 60
 
+#: State keys the realtime push and local polling also write. A REST state
+#: payload that was in flight while one of those sources updated the state is
+#: older than what they wrote, so these keys are dropped from it.
+REALTIME_STATE_KEYS: frozenset[str] = frozenset({
+    "consumption",
+    "flow",
+    "flow_state",
+    "pressure",
+    "signal_strength",
+    "sov_status",
+    "temperature",
+})
+
 class PhynPlusDevice(PhynDevice):
     """Phyn device object."""
 
@@ -103,13 +118,14 @@ class PhynPlusDevice(PhynDevice):
             }
         }
         self._auto_shutoff: dict[str, Any] = {}
-        self._away_mode: dict[str, Any] = {}
         self._water_usage: dict[str, Any] = {}
         self._last_known_valve_state: bool = True
         self._scheduler_set_ts: float = 0.0
         self._latest_health_test: dict[str, Any] | None = None
         self._rt_device_state: dict[str, Any] = {}
         self._state_lock: Lock = Lock()
+        #: Bumped by every realtime (push or local) state write.
+        self._rt_generation: int = 0
 
         # Local (LAN) JNAP access — see LOCAL_ACCESS.md. Configured per device
         # via the integration options (or auto-configured by DHCP discovery).
@@ -156,34 +172,39 @@ class PhynPlusDevice(PhynDevice):
             PhynSignalStrengthSensor(self),
             PhynTemperatureSensor(self, "temperature", NAME_WATER_TEMPERATURE),
             PhynPressureSensor(self, "pressure", NAME_WATER_PRESSURE),
-            PhynTimestampSensor(self, "last_push", "Last Realtime Update", "last_push_time"),
+            PhynTimestampSensor(
+                self, "last_push", "Last Realtime Update", "last_push_time",
+                realtime_keys=frozenset({"last_push"}),
+            ),
             PhynValve(self),
         ]
         if self._local_host:
             self.entities.append(PhynLocalConnectivitySensor(self))
 
-    async def async_update_data(self):
-        """Update data via library."""
-        try:
-            async with timeout(20):
-                await self._update_device_state()
-                await self._update_alerts()
-                await self._update_alert_events()
-                await self._update_autoshutoff()
-                await self._update_device_preferences()
-                await self._update_consumption_data()
+    async def async_update_data(self) -> None:
+        """Update data via library.
 
-                #Update every 10 minutes
-                if self._update_count % 10 == 0:
-                    await self._update_device_health_tests()
+        Alerts come from the coordinator's cache; the REST calls run
+        concurrently. Errors propagate to the coordinator, which decides
+        whether they are transient.
+        """
+        await self._update_alerts()
+        await self._update_alert_events()
+        await self._gather(
+            self._update_device_state(),
+            self._update_consumption_data(),
+            self._run_if_due("settings", SETTINGS_REFRESH_INTERVAL, self._update_settings),
+            self._run_if_due(
+                "health_tests", HEALTH_TEST_REFRESH_INTERVAL, self._update_device_health_tests
+            ),
+            self._run_if_due(
+                "firmware", FIRMWARE_REFRESH_INTERVAL, self._update_firmware_information
+            ),
+        )
 
-                #Update every hour
-                if (self._update_count % 60 == 0):
-                    await self._update_firmware_information()
-                
-                self._update_count += 1
-        except (RequestError) as error:
-            raise UpdateFailed(error) from error
+    async def _update_settings(self) -> None:
+        """Refresh auto shutoff and device preferences together."""
+        await self._gather(self._update_autoshutoff(), self._update_device_preferences())
 
     @property
     def consumption(self) -> float | None:
@@ -470,14 +491,15 @@ class PhynPlusDevice(PhynDevice):
         was_active = self._local_active
         self._local_failures = 0
         self._local_active = True
+        await self._apply_local_attributes(output)
         if not was_active:
             LOGGER.info(
                 "Local JNAP polling active for %s at %s",
                 self._phyn_device_id,
                 self._local_host,
             )
-
-        await self._apply_local_attributes(output)
+            # Availability of every entity may have changed.
+            self._write_entity_states()
 
     async def _apply_local_attributes(self, output: dict[str, Any]) -> None:
         """Map a JNAP ``attribute/get`` dump onto the cloud state schema."""
@@ -530,14 +552,17 @@ class PhynPlusDevice(PhynDevice):
         # The device reports the leak-test scheduler directly; mirror it into
         # the preferences dict the switch entity reads. Skipped briefly after
         # a cloud write so a device that has not synced yet cannot undo it.
+        changed: set[str] = set()
         scheduler = self._local_bool(product.get("scheduler_enable"))
         if (
             scheduler is not None
             and time.time() - self._scheduler_set_ts >= SCHEDULER_LOCAL_HOLD_SECONDS
         ):
-            self._device_preferences.setdefault("scheduler_enable", {})["value"] = (
-                "true" if scheduler else "false"
-            )
+            preference = self._device_preferences.setdefault("scheduler_enable", {})
+            value = "true" if scheduler else "false"
+            if preference.get("value") != value:
+                preference["value"] = value
+                changed.add("scheduler_enable")
 
         consumption = self._local_number(product.get("consumption_total"))
         if consumption is not None:
@@ -551,9 +576,12 @@ class PhynPlusDevice(PhynDevice):
             LOGGER.debug(
                 "Local attribute dump for %s had no mappable fields", self._phyn_device_id
             )
+            self._write_entity_states(changed)
             return
 
         async with self._state_lock:
+            self._rt_generation += 1
+            changed |= self._changed_keys(update_data)
             self._device_state.update(update_data)
             # Mirror what the MQTT push handler maintains so entities that
             # read the realtime dict (flow state, consumption) stay in sync.
@@ -568,12 +596,29 @@ class PhynPlusDevice(PhynDevice):
                 self._device_state["last_updated"] = math.floor(time.time())
             self._update_last_known_valve_state()
 
-        self._write_entity_states()
+        self._write_entity_states(changed)
 
-    def _write_entity_states(self) -> None:
-        """Push current state to all initialized entities."""
+    def _changed_keys(self, update_data: dict[str, Any]) -> set[str]:
+        """Return the keys of *update_data* whose value differs from state."""
+        return {
+            key for key, value in update_data.items() if self._device_state.get(key) != value
+        }
+
+    def _write_entity_states(self, changed: set[str] | None = None) -> None:
+        """Push current state to initialized entities.
+
+        With *changed*, only entities whose ``realtime_keys`` intersect it
+        are written; pushes arrive every few seconds while water flows, and
+        rewriting all ~28 entities each time is wasted work. ``None`` writes
+        every entity (availability changes). The coordinator still writes
+        every entity on each poll, which bounds any missed dependency.
+        """
+        if changed is not None and not changed:
+            return
         for entity in self.entities:
             if getattr(entity, "hass", None) is None:
+                continue
+            if changed is not None and not (entity.realtime_keys & changed):
                 continue
             entity.async_write_ha_state()
     
@@ -596,7 +641,7 @@ class PhynPlusDevice(PhynDevice):
             return None
         return self._device_preferences["leak_sensitivity_away_mode"]["value"] == "true"
 
-    async def set_device_preference(self, name: str, val: bool) -> None:
+    async def set_device_preference(self, name: str, val: str) -> None:
         """Set Device Preference"""
         if name not in ["leak_sensitivity_away_mode", "scheduler_enable"]:
             LOGGER.debug("Tried setting preference for %s but not avialable", name)
@@ -612,34 +657,7 @@ class PhynPlusDevice(PhynDevice):
         await self._coordinator.api_client.device.set_device_preferences(self._phyn_device_id, params)
         if name == "scheduler_enable":
             self._scheduler_set_ts = time.time()
-        if name not in self._device_preferences:
-            self._device_preferences[name] = {}
-        self._device_preferences[name]["value"] = val
-    
-    async def set_away_mode(self, state: bool) -> None:
-        """Manually set away mode value"""
-        key = "leak_sensitivity_away_mode"
-        val = "true" if state else "false"
-        params = [{
-            "device_id": self._phyn_device_id,
-            "name": key,
-            "value": val
-        }]
-        await self._coordinator.api_client.device.set_device_preferences(self._phyn_device_id, params)
-        self._device_preferences[key]["value"] = val
-
-    async def set_scheduler_enabled(self, state: bool) -> None:
-        """Manually set the scheduler enabled mode"""
-        key = "scheduler_enable"
-        val = "true" if state else "false"
-        params = [{
-            "device_id": self._phyn_device_id,
-            "name": key,
-            "value": val
-        }]
-        await self._coordinator.api_client.device.set_device_preferences(self._phyn_device_id, params)
-        self._scheduler_set_ts = time.time()
-        self._device_preferences.setdefault(key, {})["value"] = val
+        self._device_preferences.setdefault(name, {})["value"] = val
     
     async def _update_autoshutoff(self, *_) -> None:
         """Update auto shutoff status"""
@@ -647,12 +665,6 @@ class PhynPlusDevice(PhynDevice):
         LOGGER.debug("Autoshutoff info: %s", data)
         self._auto_shutoff.update(data)
     
-    async def _update_away_mode(self, *_) -> None:
-        """Update the away mode data from the API"""
-        self._away_mode = await self._coordinator.api_client.device.get_away_mode(
-            self._phyn_device_id
-        )
-
     async def _update_device_preferences(self, *_) -> None:
         """Update the device preferences from the API"""
         data = await self._coordinator.api_client.device.get_device_preferences(self._phyn_device_id)
@@ -673,9 +685,12 @@ class PhynPlusDevice(PhynDevice):
         """Update the latest health test"""
         try: 
             data = await self._coordinator.api_client.device.get_health_tests(self._phyn_device_id)
-        except Exception as error:
-            LOGGER.error("Error getting health tests: %s", error)
-            self._latest_health_test = None
+        except AuthenticationError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            # Keep the last good result: one failed fetch should not blank
+            # the leak-test sensors until the next refresh.
+            LOGGER.warning("Error getting health tests: %s", error)
             return
         latest_test = None
         LOGGER.debug("Health data: %s", data)
@@ -683,7 +698,7 @@ class PhynPlusDevice(PhynDevice):
             if latest_test is None or latest_test['end_time'] < test['end_time']:
                 latest_test = test
         
-        self._latest_health_test = latest_test        
+        self._latest_health_test = latest_test
 
     def _update_last_known_valve_state(self) -> None:
         """Update last known valve state from device state. Must be called within _state_lock."""
@@ -692,20 +707,32 @@ class PhynPlusDevice(PhynDevice):
             self._last_known_valve_state = sov_status.get("v") == "Open"
 
     async def _update_device_state(self, *_) -> None:
-        """Update the device state from the API."""
+        """Update the device state from the API.
+
+        The request runs outside ``_state_lock`` so realtime pushes and local
+        polls are not held up behind a cloud round trip. If one of them wrote
+        state while the request was in flight, its keys are newer than the
+        REST payload's and are kept.
+        """
+        generation = self._rt_generation
+        state_data = await self._fetch_device_state()
+        if state_data is None:
+            return
         async with self._state_lock:
-            if 'last_updated' not in self._device_state or self._device_state['last_updated'] <= (math.floor(time.time()) - 60):
-                state_data = await self._coordinator.api_client.device.get_state(
-                    self._phyn_device_id
-                )
-                self._device_state.update(state_data)
-                self._device_state['last_updated'] = math.floor(time.time())
-                self._update_last_known_valve_state()
+            if self._rt_generation != generation:
+                state_data = {
+                    key: value
+                    for key, value in state_data.items()
+                    if key not in REALTIME_STATE_KEYS
+                }
+            self._merge_device_state(state_data)
+            self._update_last_known_valve_state()
 
     async def on_device_update(self, device_id, data):
         if device_id == self._phyn_device_id:
             self._last_push_ts = time.time()
             async with self._state_lock:
+                self._rt_generation += 1
                 self._rt_device_state = data
 
                 update_data = {}
@@ -723,9 +750,10 @@ class PhynPlusDevice(PhynDevice):
                         update_data.update({"pressure": data["sensor_data"]["pressure"]})
                     if "temperature" in data["sensor_data"]:
                         update_data.update({"temperature": data["sensor_data"]["temperature"]})
+                changed = self._changed_keys(update_data) | {"last_push"}
                 self._device_state.update(update_data)
                 self._device_state['last_updated'] = math.floor(time.time())
                 self._update_last_known_valve_state()
                 LOGGER.debug("Updating device %s Device State: %s", self._phyn_device_id, self._device_state)
 
-            self._write_entity_states()
+            self._write_entity_states(changed)

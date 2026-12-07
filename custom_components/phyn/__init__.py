@@ -52,6 +52,19 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 PLATFORMS = [Platform.BINARY_SENSOR, Platform.EVENT, Platform.SENSOR, Platform.SWITCH, Platform.UPDATE, Platform.VALVE]
 
+#: aiophyn bounds disconnect_and_wait() itself (10 s); this is a backstop.
+MQTT_DISCONNECT_TIMEOUT = 15
+
+
+async def _async_disconnect_mqtt(client: Any) -> None:
+    """Tear down the MQTT client without raising and without hanging."""
+    try:
+        await asyncio.wait_for(client.mqtt.disconnect_and_wait(), timeout=MQTT_DISCONNECT_TIMEOUT)
+    except TimeoutError:
+        _LOGGER.warning("Timed out waiting for MQTT disconnect; proceeding anyway")
+    except Exception as err:
+        _LOGGER.debug("Error disconnecting MQTT: %s", err)
+
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the Phyn domain: register services once, independent of entries."""
@@ -286,10 +299,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: PhynConfigEntry) -> bool
     except Exception:
         # Ensure MQTT is disconnected on any setup failure to avoid leaking
         # open connections across repeated failed setups.
-        try:
-            await asyncio.wait_for(client.mqtt.disconnect_and_wait(), timeout=15)
-        except Exception as err:
-            _LOGGER.debug("Error disconnecting MQTT after setup failure: %s", err)
+        await _async_disconnect_mqtt(client)
         raise
 
 
@@ -298,11 +308,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: PhynConfigEntry) -> boo
     runtime = getattr(entry, "runtime_data", None)
     if runtime is None:
         return True
-    client = runtime.client
-    try:
-        await asyncio.wait_for(client.mqtt.disconnect_and_wait(), timeout=15)
-    except TimeoutError:
-        _LOGGER.warning(
-            "Timed out waiting for MQTT disconnect during unload; proceeding anyway"
-        )
+    await _async_disconnect_mqtt(runtime.client)
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

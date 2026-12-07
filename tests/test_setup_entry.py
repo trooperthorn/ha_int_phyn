@@ -1,10 +1,11 @@
-"""Tests for config entry setup.
+"""Tests for config entry setup and unload.
 
 Requires the Home Assistant test harness and aiophyn; skipped otherwise.
 """
+import asyncio
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -19,6 +20,7 @@ from homeassistant.const import CONF_PASSWORD, CONF_USERNAME  # noqa: E402
 from homeassistant.helpers import instance_id  # noqa: E402
 from pytest_homeassistant.common import MockConfigEntry  # noqa: E402
 
+from custom_components import phyn  # noqa: E402
 from custom_components.phyn.const import DOMAIN  # noqa: E402
 
 
@@ -48,3 +50,34 @@ async def test_setup_before_instance_id_is_cached(hass):
     assert entry.state is ConfigEntryState.SETUP_RETRY
     uuid = await instance_id.async_get(hass)
     assert client_ids == [f"homeassistant-{uuid}-{entry.entry_id}"]
+
+
+async def test_unload_survives_a_failing_mqtt_disconnect(hass):
+    """An error from the MQTT teardown does not abort the unload."""
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    client = MagicMock()
+    client.mqtt.disconnect_and_wait = AsyncMock(side_effect=RuntimeError("socket gone"))
+    entry.runtime_data = MagicMock(client=client)
+
+    with patch.object(
+        hass.config_entries, "async_unload_platforms", AsyncMock(return_value=True)
+    ) as unload_platforms:
+        assert await phyn.async_unload_entry(hass, entry) is True
+
+    client.mqtt.disconnect_and_wait.assert_awaited_once()
+    unload_platforms.assert_awaited_once()
+
+
+async def test_mqtt_disconnect_that_hangs_is_bounded(hass, caplog):
+    """A disconnect that never completes is abandoned after the backstop."""
+    async def never_returns():
+        await asyncio.Event().wait()
+
+    client = MagicMock()
+    client.mqtt.disconnect_and_wait = never_returns
+
+    with patch.object(phyn, "MQTT_DISCONNECT_TIMEOUT", 0.01):
+        await phyn._async_disconnect_mqtt(client)
+
+    assert "Timed out waiting for MQTT disconnect" in caplog.text

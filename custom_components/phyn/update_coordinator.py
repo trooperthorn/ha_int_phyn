@@ -6,12 +6,20 @@ import contextlib
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
+from aiohttp import ClientConnectionError, ClientSSLError
 from aiophyn.api import API
 from aiophyn.errors import AuthenticationError, RequestError
+from botocore.exceptions import ConnectionError as BotocoreConnectionError
+from botocore.exceptions import HTTPClientError as BotocoreHTTPClientError
+from botocore.exceptions import SSLError as BotocoreSSLError
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.helpers.update_coordinator import (
+    DataUpdateCoordinator,
+    UpdateFailed,
+    UpdateFailedUnreachable,
+)
 
 from .const import (
     CONF_UPDATE_INTERVAL,
@@ -42,6 +50,29 @@ def _auth_failed(error: Exception) -> ConfigEntryAuthFailed:
     )
     failure.__cause__ = error
     return failure
+
+
+def _is_unreachable(error: BaseException) -> bool:
+    """Return True when *error* means the Phyn cloud gave no answer.
+
+    A timeout, or a connection that could not be made or was dropped, means
+    no answer. An HTTP error status, an unusable reply, or a TLS failure
+    (certificate verification included) means the cloud answered, so those
+    stay errors. aiophyn wraps aiohttp errors in ``RequestError``; only that
+    wrapper's direct cause is checked. Token refreshes run through botocore,
+    whose transport errors reach the coordinator unwrapped.
+    """
+    if isinstance(error, TimeoutError):
+        return True
+    if isinstance(error, RequestError):
+        cause = error.__cause__
+        return isinstance(cause, ClientConnectionError) and not isinstance(
+            cause, ClientSSLError
+        )
+    if isinstance(error, BotocoreSSLError):
+        return False
+    return isinstance(error, (BotocoreConnectionError, BotocoreHTTPClientError))
+
 
 class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
     """Update coordinator for Phyn devices"""
@@ -180,10 +211,11 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
     async def _async_update_devices(self) -> Exception | None:
         """Update every device concurrently.
 
-        Returns the last transient error (``RequestError`` or timeout), if
-        any; devices that succeeded keep their fresh state either way.
-        Authentication failures raise ``ConfigEntryAuthFailed`` and anything
-        unexpected is re-raised.
+        Returns the last transient error (``RequestError``, a timeout, or a
+        botocore transport error from a token refresh), if any, preferring
+        one where the cloud answered over one where it did not; devices that
+        succeeded keep their fresh state either way. Authentication failures
+        raise ``ConfigEntryAuthFailed`` and anything unexpected is re-raised.
         """
         results = await asyncio.gather(
             *(self._async_update_device(device) for device in self._devices),
@@ -195,13 +227,18 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
                 continue
             if isinstance(result, AuthenticationError):
                 raise _auth_failed(result)
-            if isinstance(result, RequestError):
-                transient = result
-            elif isinstance(result, TimeoutError):
-                transient = TimeoutError(f"Timed out updating Phyn device {device.id}")
+            error: Exception
+            if isinstance(result, TimeoutError):
+                error = TimeoutError(f"Timed out updating Phyn device {device.id}")
+            elif isinstance(result, RequestError) or (
+                isinstance(result, Exception) and _is_unreachable(result)
+            ):
+                error = result
             else:
                 raise result
-            LOGGER.debug("Transient error updating %s: %s", device.id, transient)
+            if transient is None or _is_unreachable(transient):
+                transient = error
+            LOGGER.debug("Transient error updating %s: %s", device.id, error)
         return transient
 
     async def _async_update_data(self) -> None:
@@ -212,6 +249,10 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
         if state_error is not None:
             self._state_fetch_failures += 1
             if self._state_fetch_failures >= STATE_FETCH_FAILURE_THRESHOLD:
+                if _is_unreachable(state_error):
+                    raise UpdateFailedUnreachable(
+                        f"Cannot reach the Phyn cloud: {state_error}"
+                    ) from state_error
                 raise UpdateFailed(
                     f"Error fetching Phyn device state: {state_error}"
                 ) from state_error

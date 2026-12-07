@@ -49,7 +49,6 @@ class PhynClassicDevice(PhynDevice):
             "cold_line_num": None,
             "hot_line_num": None,
         }
-        self._away_mode: dict[str, Any] = {}
         self._water_usage: dict[str, Any] = {}
         self._last_known_valve_state: bool = True
 

@@ -55,6 +55,23 @@ local polls no longer wait behind a cloud round trip. If one of them writes
 while the request is in flight, its keys (`REALTIME_STATE_KEYS`) are newer
 and are kept over the REST payload's.
 
+## Realtime entity writes
+
+Pushes arrive every few seconds while water flows, and local polling runs
+every 10 seconds. Instead of rewriting all ~28 entities each time, a Phyn
+Plus writes only entities whose `realtime_keys` (the device state keys they
+read) actually changed value. A local-polling recovery or failure writes
+every entity, because availability changes. The coordinator still writes
+every entity on each cloud poll, so a missed dependency is stale for at most
+one poll interval.
+
+## Alert de-duplication memory
+
+`_seen_alert_ids` is insertion-ordered and capped at `SEEN_ALERT_IDS_MAX`
+(500) per device. IDs still in the alert window (at most 50) are refreshed
+every poll, so only IDs that have aged out are evicted and nothing is
+replayed.
+
 ## MQTT reconnect fallback
 
 The Phyn Plus's realtime state arrives over the cloud MQTT feed. If MQTT

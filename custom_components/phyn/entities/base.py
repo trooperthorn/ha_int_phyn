@@ -46,6 +46,11 @@ class PhynEntity(Entity):
     _attr_has_entity_name = True
     _attr_should_poll = False
 
+    #: Device state keys this entity reads. Realtime (push/local) updates
+    #: write only the entities whose keys changed; see
+    #: ``PhynPlusDevice._write_entity_states``.
+    realtime_keys: frozenset[str] = frozenset()
+
     def __init__(
         self,
         entity_type: str,
@@ -77,22 +82,14 @@ class PhynEntity(Entity):
         return self._device.available
 
     async def async_update(self) -> None:
-        """Update Phyn entity."""
-        try:
-            # Prefer coordinator refresh when available
-            await self._device.coordinator.async_request_refresh()
-        except AttributeError:
-            # Fallback for older device structure
-            await self._device.async_request_refresh()  # type: ignore[attr-defined]
+        """Refresh through the coordinator (``homeassistant.update_entity``)."""
+        await self._device.coordinator.async_request_refresh()
 
     async def async_added_to_hass(self) -> None:
         """When entity is added to hass."""
-        try:
-            # Prefer coordinator listener when available
-            self.async_on_remove(self._device.coordinator.async_add_listener(self.async_write_ha_state))
-        except AttributeError:
-            # Fallback for older device structure that exposes async_add_listener directly
-            self.async_on_remove(self._device.async_add_listener(self.async_write_ha_state))  # type: ignore[attr-defined]
+        self.async_on_remove(
+            self._device.coordinator.async_add_listener(self.async_write_ha_state)
+        )
 
 class PhynAlertSensor(PhynEntity, BinarySensorEntity):
     """Alert sensor"""
@@ -278,6 +275,8 @@ class PhynConnectivitySensor(PhynEntity, BinarySensorEntity):
 class PhynSignalStrengthSensor(PhynEntity, SensorEntity):
     """WiFi signal strength of the device (diagnostic, disabled by default)."""
 
+    realtime_keys = frozenset({"signal_strength"})
+
     _attr_device_class = SensorDeviceClass.SIGNAL_STRENGTH
     _attr_native_unit_of_measurement = SIGNAL_STRENGTH_DECIBELS_MILLIWATT
     _attr_state_class: SensorStateClass = SensorStateClass.MEASUREMENT
@@ -306,10 +305,12 @@ class PhynTimestampSensor(PhynEntity, SensorEntity):
         name: str,
         readable_name: str,
         device_property: str,
+        realtime_keys: frozenset[str] = frozenset(),
     ) -> None:
         """Initialize the timestamp sensor."""
         super().__init__(name, readable_name, device)
         self._device_property: str = device_property
+        self.realtime_keys = realtime_keys
 
     @property
     def native_value(self) -> datetime | None:
@@ -348,6 +349,8 @@ class PhynHumiditySensor(PhynEntity, SensorEntity):
 class PhynPressureSensor(PhynEntity, SensorEntity):
     """Monitors the water pressure."""
 
+    realtime_keys = frozenset({"pressure"})
+
     _attr_device_class = SensorDeviceClass.PRESSURE
     _attr_native_unit_of_measurement = UnitOfPressure.PSI
     _attr_state_class: SensorStateClass = SensorStateClass.MEASUREMENT
@@ -375,6 +378,8 @@ class PhynPressureSensor(PhynEntity, SensorEntity):
 
 class PhynTemperatureSensor(PhynEntity, SensorEntity):
     """Monitors the temperature."""
+
+    realtime_keys = frozenset({"temperature"})
 
     _attr_device_class = SensorDeviceClass.TEMPERATURE
     _attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT

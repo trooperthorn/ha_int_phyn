@@ -23,10 +23,8 @@ jobs:
       - uses: hacs/action@1ebf01c408f29afcb6406bd431bc98fd8cbb15aa # main on 2026-09-03
         with:
           category: integration
-          # HACS reads license metadata from the default branch, so feature
-          # branches skip that one check; main validates it. Topics stays
-          # ignored, matching this repo's prior validation workflow.
-          ignore: ${{ github.ref != 'refs/heads/main' && 'license,topics' || 'topics' }}
+          # No check is ignored: the Marketplace catalog accepts no ignored
+          # checks. See docs/decisions.md.
 
   hassfest:
     name: hassfest (manifest sanity)

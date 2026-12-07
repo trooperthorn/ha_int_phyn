@@ -2,6 +2,59 @@
 
 Dated decisions with the alternative rejected and why.
 
+## 2026-12-07: Manifest categories and connectivity
+
+`categories` is `water.meters_leak_detection`: the Phyn Plus and Phyn Classic
+report water use and raise leak alerts (the Phyn Plus also closes its
+shutoff valve), and the PW1 is a water sensor. `connectivity` lists every way the integration
+reaches the devices, as the connectivity docs ask: `cloud` for the Phyn REST
+API and its MQTT push feed, which run on Phyn's cloud, and `network` for the
+optional local JNAP access to a Phyn Plus on the LAN, found through the
+manifest's DHCP matcher or entered by hand. Rejected: `mqtt`, because the push
+feed is Phyn's own cloud broker rather than a broker the user runs (core's
+`lg_thinq`, also push over a vendor broker, lists only `cloud`), and `cloud`
+alone, which would hide the local path from the Marketplace connectivity
+filter.
+
+## 2026-12-07: The HACS action runs without ignored checks
+
+The Marketplace catalog refuses ignored checks (contributors docs,
+`marketplace/reference/validation.md`). The integration ships
+`brand/icon.png`, the repository has topics, and its license is read through
+the GitHub API whichever branch runs the action, so `topics` and the
+feature-branch `license` skip are gone. Rejected: keeping them, which the
+catalog would not accept.
+
+## 2026-12-07: The README install section is for GitHub only
+
+From Home Assistant 2026.12 the Marketplace leaves out README text between
+`<!-- ha-marketplace:exclude-start -->` and
+`<!-- ha-marketplace:exclude-end -->`, and on the Marketplace page users
+already have an install button. The install section is wrapped in those
+markers and now gives the Marketplace path through the `marketplace_repository`
+My link. The HACS steps are gone: the floor is 2026.12.0, and Home Assistant
+blocks the HACS custom integration from 2026.11. This README is the fork's
+own (local access, actions, blueprints, and diagnostics sections that
+upstream does not have), so it gets the markers. Rejected: keeping the HACS
+steps, which no supported Home Assistant can follow.
+
+## 2026-12-07: Minimum Home Assistant is 2026.12.0, tests run on pytest-homeassistant
+
+The community `pytest-homeassistant-custom-component` harness stopped at
+0.13.375, which is built from core 2026.10.4, so it cannot test any later
+core. Core now publishes its own harness, `pytest-homeassistant`, from
+`packages/pytest-homeassistant` with the same version number as core, and each
+release pins `homeassistant` to that version. The suite now runs on
+`pytest-homeassistant` 2026.12.0, so core 2026.12.0 is the only version the
+tests prove, and `hacs.json` follows it under the 2026-10-08 rule below. The
+harness pins `pytest` and `pytest-asyncio` itself, so `requirements_test.txt`
+no longer lists them or a separate `homeassistant` pin. It needs Python
+3.14.2 or later, and CI fails unless the installed `homeassistant` and
+`pytest-homeassistant` equal the pin. Dependabot groups the two packages
+because neither can move alone. Rejected: keeping the community harness,
+which cannot test current core, and installing both packages, which the
+harness README forbids because they supply the same fixtures.
+
 ## 2026-10-08: Minimum Home Assistant is 2026.10.0, schemas use probatio
 
 Core 2026.10 types flow, service and websocket schemas as probatio, so the

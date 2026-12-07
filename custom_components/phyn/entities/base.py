@@ -27,6 +27,7 @@ from homeassistant.const import (
     UnitOfTemperature,
     UnitOfVolume,
 )
+from homeassistant.core import callback
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC
 from homeassistant.helpers.entity import DeviceInfo, Entity, EntityCategory
 
@@ -91,6 +92,15 @@ class PhynEntity(Entity):
             self._device.coordinator.async_add_listener(self.async_write_ha_state)
         )
 
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Apply an entity_id change in place.
+
+        The coordinator listener is not keyed on the entity_id, so nothing
+        needs re-keying.
+        """
+        super().async_entity_id_changed(old_entity_id)
+
 class PhynAlertSensor(PhynEntity, BinarySensorEntity):
     """Alert sensor"""
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
@@ -135,6 +145,15 @@ class PhynAlertEvent(PhynEntity, EventEntity):
         self.async_on_remove(
             self._device.add_alert_listener(self._handle_alert)
         )
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Apply an entity_id change in place.
+
+        The alert listener is keyed on the device, not the entity_id, so
+        nothing needs re-keying.
+        """
+        super().async_entity_id_changed(old_entity_id)
 
     def _handle_alert(self, alert: dict) -> None:
         """Receive a new alert dict from the device and fire the HA event."""

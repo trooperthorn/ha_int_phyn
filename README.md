@@ -19,21 +19,15 @@ This integration currently provides the following capabilities:
 - Diagnostics: per-device connectivity (cloud + local), WiFi signal strength, downloadable diagnostics report
 - Automation **blueprints** for leak response, freeze protection, prolonged water running, livestock water supply watch, Phyn alerts, device offline, missed leak tests, and water sensor low or dead batteries
 
-# Installation via HACS
+<!-- ha-marketplace:exclude-start -->
+# Installation
 
-This custom component can be integrated into [HACS](https://github.com/hacs/integration), so you can track future updates. If you have do not have have HACS installed, please see [their installation guide](https://hacs.xyz/docs/installation/manual).
+This integration needs Home Assistant 2026.12.0 or later. Install it from the Marketplace, which is built into Home Assistant since 2026.11 and replaces HACS:
 
-1. Select HACS from the left-hand navigation menu.
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=trooperthorn&repository=ha_int_phyn&category=integration)
 
-2. Click _Integrations_.
-
-3. Click the three dots in the upper right-hand corner and select _Custom Repositories_.
-
-4. Paste "https://github.com/trooperthorn/ha_int_phyn" into _Repository_, select "Integration" as _Category_, and click Add.
-
-5. Close the Custom repositories dialog after it updates with the new integration.
-
-6. "Phyn Smart Water Assistant" will appear in your list of repositories. Click to open, click the following Download buttons.
+The badge opens this repository in the Marketplace of your own Home Assistant. If the Marketplace does not know the repository yet, it offers to add it as a custom repository first, which needs a GitHub connection. Then install "Phyn Smart Water Assistant". If you installed it through HACS before 2026.11, the Marketplace took it over on its first start, and updates arrive under **Settings > Updates**.
+<!-- ha-marketplace:exclude-end -->
 
 # Configuration
 
@@ -296,4 +290,4 @@ Tests run automatically on every pull request via GitHub Actions. The test suite
 - Configuration migration
 - Reauth and reconfigure flows
 
-This ensures compatibility with Home Assistant 2026.6.4+ and helps maintain Bronze tier quality standards.
+The suite runs on `pytest-homeassistant`, which `requirements_test.txt` pins to the Home Assistant release the tests run against (2026.12.0, also the minimum this integration supports). It needs Python 3.14.2 or later on a POSIX system, because Home Assistant imports `fcntl`, so on Windows run it under WSL. Install `aiophyn` with `pip install --no-deps aiophyn==2026.6.4` after the requirements file, as the comment in that file explains.

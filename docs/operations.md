@@ -26,7 +26,21 @@ are; the coordinator is the one place that classifies them:
 - `RequestError` and timeouts are transient. Devices that succeeded keep
   their fresh state, and `UpdateFailed` (entities unavailable) is raised only
   after `STATE_FETCH_FAILURE_THRESHOLD` (3) failed polls in a row.
+- botocore transport errors from a token refresh (no connection, a dropped
+  connection, or a timeout to the sign-in service) are transient too.
 - Anything else is re-raised as unexpected.
+
+When the threshold is reached and the Phyn cloud gave no answer (a timeout,
+or a connection that could not be made or was dropped), the coordinator
+raises `UpdateFailedUnreachable` (core 2026.12), which core logs once at info
+level. An HTTP error status, an unusable reply, or a TLS failure (certificate
+verification included) means the cloud answered, so it stays `UpdateFailed`
+and is logged at error level. aiophyn wraps aiohttp errors in `RequestError`,
+so the coordinator checks that wrapper's direct cause: an aiohttp
+`ClientConnectionError` other than `ClientSSLError` is no answer. A TLS error
+after the handshake arrives as a `ClientOSError` and counts as a dropped
+connection. When devices fail differently in one poll, a failure where the
+cloud answered is reported over one where it did not.
 
 Before this, devices converted `RequestError` to `UpdateFailed` themselves,
 so the threshold never applied and one cloud error made every entity

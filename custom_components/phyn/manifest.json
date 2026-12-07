@@ -4,11 +4,18 @@
   "after_dependencies": [
     "recorder"
   ],
+  "categories": [
+    "water.meters_leak_detection"
+  ],
   "codeowners": [
     "@mizterb",
     "@jordanruthe"
   ],
   "config_flow": true,
+  "connectivity": [
+    "cloud",
+    "network"
+  ],
   "dhcp": [
     {
       "macaddress": "28F537*"

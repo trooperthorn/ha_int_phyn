@@ -1,10 +1,10 @@
 """Realtime push subscription bookkeeping on top of aiophyn's MQTT client.
 
-aiophyn records a topic in ``mqtt.topics`` only after the broker acknowledges
-it, and re-subscribes only those topics on reconnect. A subscribe sent before
-the CONNACK is dropped by paho and never acknowledged, so the topic is lost
-for the life of the client. These helpers keep the wanted topics registered
-and resend any that stay unacknowledged.
+aiophyn re-subscribes the topics in ``mqtt.topics`` on reconnect, but a
+subscribe sent before the CONNACK is dropped by paho and never acknowledged,
+and nothing resends it while that connection lasts. These helpers register
+the wanted topics without subscribing while disconnected, and resend any
+that stay unacknowledged. See docs/operations.md.
 """
 
 from __future__ import annotations

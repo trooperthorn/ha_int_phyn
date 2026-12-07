@@ -52,23 +52,22 @@ def _auth_failed(error: Exception) -> ConfigEntryAuthFailed:
     return failure
 
 
-def _is_unreachable(error: BaseException) -> bool:
+def _is_unreachable(error: BaseException | None) -> bool:
     """Return True when *error* means the Phyn cloud gave no answer.
 
     A timeout, or a connection that could not be made or was dropped, means
     no answer. An HTTP error status, an unusable reply, or a TLS failure
     (certificate verification included) means the cloud answered, so those
-    stay errors. aiophyn wraps aiohttp errors in ``RequestError``; only that
-    wrapper's direct cause is checked. Token refreshes run through botocore,
-    whose transport errors reach the coordinator unwrapped.
+    stay errors. aiophyn wraps both aiohttp errors and the sign-in service's
+    botocore transport errors and timeouts in ``RequestError``; only that
+    wrapper's direct cause is checked.
     """
+    if isinstance(error, RequestError):
+        error = error.__cause__
     if isinstance(error, TimeoutError):
         return True
-    if isinstance(error, RequestError):
-        cause = error.__cause__
-        return isinstance(cause, ClientConnectionError) and not isinstance(
-            cause, ClientSSLError
-        )
+    if isinstance(error, ClientConnectionError):
+        return not isinstance(error, ClientSSLError)
     if isinstance(error, BotocoreSSLError):
         return False
     return isinstance(error, (BotocoreConnectionError, BotocoreHTTPClientError))
@@ -211,10 +210,9 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
     async def _async_update_devices(self) -> Exception | None:
         """Update every device concurrently.
 
-        Returns the last transient error (``RequestError``, a timeout, or a
-        botocore transport error from a token refresh), if any, preferring
-        one where the cloud answered over one where it did not; devices that
-        succeeded keep their fresh state either way. Authentication failures
+        Returns the last transient error (``RequestError`` or a timeout), if
+        any, preferring one where the cloud answered over one where it did
+        not; devices that succeeded keep their fresh state either way. Authentication failures
         raise ``ConfigEntryAuthFailed`` and anything unexpected is re-raised.
         """
         results = await asyncio.gather(

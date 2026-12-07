@@ -30,7 +30,7 @@
     "aiophyn"
   ],
   "requirements": [
-    "aiophyn==2026.6.4"
+    "aiophyn==2026.11.1"
   ],
   "version": "2026.12.07.1"
 }

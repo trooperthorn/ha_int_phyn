@@ -194,7 +194,13 @@ UNREACHABLE = {
     "disconnected": wrapped(ServerDisconnectedError()),
     "tls-dropped-after-handshake": wrapped(tls_dropped_after_handshake()),
     "timeout": TimeoutError(),
-    "token-refresh-no-connection": EndpointConnectionError(
+    # aiophyn 2026.11.1 wraps sign-in transport failures and its own
+    # sign-in timeout in RequestError.
+    "token-refresh-no-connection": wrapped(
+        EndpointConnectionError(endpoint_url="https://cognito.example.invalid/")
+    ),
+    "token-refresh-timeout": wrapped(TimeoutError()),
+    "token-refresh-unwrapped": EndpointConnectionError(
         endpoint_url="https://cognito.example.invalid/"
     ),
 }
@@ -206,6 +212,9 @@ ANSWERED = {
         ClientConnectorSSLError(CONNECTION_KEY, ssl.SSLError(1, "[SSL] handshake failure"))
     ),
     "no-cause": RequestError("boom"),
+    "token-refresh-tls": wrapped(
+        BotocoreSSLError(endpoint_url="https://cognito.example.invalid/", error="bad cert")
+    ),
 }
 
 

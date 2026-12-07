@@ -26,8 +26,11 @@ are; the coordinator is the one place that classifies them:
 - `RequestError` and timeouts are transient. Devices that succeeded keep
   their fresh state, and `UpdateFailed` (entities unavailable) is raised only
   after `STATE_FETCH_FAILURE_THRESHOLD` (3) failed polls in a row.
-- botocore transport errors from a token refresh (no connection, a dropped
-  connection, or a timeout to the sign-in service) are transient too.
+- Token refresh failures that never reached the sign-in service (no
+  connection, a dropped connection, or a timeout) are transient too. Since
+  aiophyn 2026.11.1 they arrive as `RequestError` wrapping the botocore
+  error, or wrapping a `TimeoutError` when a sign-in call passes aiophyn's
+  30-second bound.
 - Anything else is re-raised as unexpected.
 
 When the threshold is reached and the Phyn cloud gave no answer (a timeout,
@@ -35,9 +38,11 @@ or a connection that could not be made or was dropped), the coordinator
 raises `UpdateFailedUnreachable` (core 2026.12), which core logs once at info
 level. An HTTP error status, an unusable reply, or a TLS failure (certificate
 verification included) means the cloud answered, so it stays `UpdateFailed`
-and is logged at error level. aiophyn wraps aiohttp errors in `RequestError`,
-so the coordinator checks that wrapper's direct cause: an aiohttp
-`ClientConnectionError` other than `ClientSSLError` is no answer. A TLS error
+and is logged at error level. aiophyn wraps aiohttp and botocore errors in
+`RequestError`, so the coordinator checks that wrapper's direct cause: a
+timeout, an aiohttp `ClientConnectionError` other than `ClientSSLError`, or a
+botocore `ConnectionError` or `HTTPClientError` other than its `SSLError` is
+no answer. A TLS error
 after the handshake arrives as a `ClientOSError` and counts as a dropped
 connection. When devices fail differently in one poll, a failure where the
 cloud answered is reported over one where it did not.
@@ -120,8 +125,9 @@ part of aiophyn's public API and may not exist in every version.
 
 aiophyn's `connect()` returns when the socket opens, before the broker's
 CONNACK, and paho drops a subscribe sent in that window without an error.
-aiophyn records a topic in `mqtt.topics` only when its SUBACK arrives and
-re-subscribes only those topics on reconnect, so an early subscribe was lost
+Before 2026.11.1, aiophyn recorded a topic in `mqtt.topics` only when its
+SUBACK arrived and re-subscribed only those topics on reconnect (2026.11.1
+records it when the subscribe is sent), so an early subscribe was lost
 for the life of the client: diagnostics showed `subscribed_topics: 0` and one
 pending ack per device, and every push-only sensor (Water Flowing, Total
 Water Usage, Last Realtime Update) stayed `unknown`.

@@ -6,7 +6,7 @@ the binary sensor must also respect the measured battery level.
 import sys
 import time
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -121,3 +121,16 @@ def test_water_sensor_mac_is_device_id():
     coordinator.config_entry.options = {}
     device = PhynWaterSensorDevice(coordinator, "home1", "28F53742135F", "PW1")
     assert device.mac_addresses == {"28:f5:37:42:13:5f"}
+
+
+async def test_setup_does_not_subscribe_to_push():
+    """A PW1 subscription makes Phyn's broker drop the whole MQTT session."""
+    coordinator = MagicMock()
+    coordinator.async_subscribe_push = AsyncMock()
+    coordinator.api_client.mqtt.add_event_handler = AsyncMock()
+    device = PhynWaterSensorDevice(coordinator, "home1", "pw1", "PW1")
+
+    await device.async_setup()
+
+    coordinator.async_subscribe_push.assert_not_called()
+    coordinator.api_client.mqtt.add_event_handler.assert_not_called()

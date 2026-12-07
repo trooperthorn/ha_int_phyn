@@ -2,6 +2,21 @@
 
 Dated decisions with the alternative rejected and why.
 
+## 2026-12-07: PW1 sensors are not subscribed to cloud push
+
+Since 2026-10-02 (95c3b4c) each PW1 subscribed to
+`prd/app_subscriptions/<device id>` so a push could trigger a refresh. On the
+live system Phyn's MQTT broker accepts the connection, then closes it about
+50 ms after the PW1 subscriptions are sent, every time. aiophyn reconnects at
+once, so the client looped about once a second, the Phyn Plus push feed never
+arrived (Water Flowing stayed unknown) and the coordinator reloaded the entry
+every ten minutes. With only the Phyn Plus topic subscribed (test build, live,
+2026-12-07) the session stayed up with no drops or reloads and push values
+returned. PW1 state now comes from the REST poll only, which is what upstream
+has always done; leak alerts can take up to one poll interval to show.
+Rejected: keeping the subscription behind an option, because one PW1 topic
+takes down push for every device on the account.
+
 ## 2026-12-07: Upstream fixes ported through upstream/main 14ba007
 
 The fork's code has diverged from jordanruthe/homeassistant-phyn, so each

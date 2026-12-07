@@ -296,4 +296,4 @@ Tests run automatically on every pull request via GitHub Actions. The test suite
 - Configuration migration
 - Reauth and reconfigure flows
 
-This ensures compatibility with Home Assistant 2026.6.4+ and helps maintain Bronze tier quality standards.
+The suite runs on `pytest-homeassistant`, which `requirements_test.txt` pins to the Home Assistant release the tests run against (2026.12.0, also the minimum this integration supports). It needs Python 3.14.2 or later on a POSIX system, because Home Assistant imports `fcntl`, so on Windows run it under WSL. Install `aiophyn` with `pip install --no-deps aiophyn==2026.6.4` after the requirements file, as the comment in that file explains.

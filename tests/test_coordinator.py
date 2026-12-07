@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-pytest.importorskip("pytest_homeassistant_custom_component")
+pytest.importorskip("pytest_homeassistant")
 pytest.importorskip("aiophyn")
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from aiophyn.errors import AuthenticationError, RequestError  # noqa: E402
 from homeassistant.exceptions import ConfigEntryAuthFailed  # noqa: E402
 from homeassistant.helpers.update_coordinator import UpdateFailed  # noqa: E402
-from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: E402
+from pytest_homeassistant.common import MockConfigEntry  # noqa: E402
 
 from custom_components.phyn.const import DOMAIN  # noqa: E402
 from custom_components.phyn.update_coordinator import (  # noqa: E402

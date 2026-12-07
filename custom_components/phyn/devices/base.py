@@ -1,15 +1,18 @@
 """ Generic Phyn Device"""
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
+from aiophyn.errors import AuthenticationError
 from homeassistant.helpers.device_registry import format_mac
 
-from ..const import LOGGER, OFFLINE_GRACE
+from ..const import CLOUD_STATE_MAX_AGE, LOGGER, OFFLINE_GRACE
 
 if TYPE_CHECKING:
     from ..update_coordinator import PhynDataUpdateCoordinator
@@ -42,7 +45,8 @@ class PhynDevice:
         self._firmware_info: dict[str, Any] = {}
         self._active_alerts: dict[str, int] = {}
         self._latest_device_alerts: list[dict] = []
-        self._update_count: int = 0
+        self._last_run: dict[str, float] = {}
+        self._rest_state_ts: float = 0.0
         self._alert_listeners: list[Callable[[dict], None]] = []
         self._seen_alert_ids: set[str] = set()
         self._alert_seed_done: bool = False
@@ -281,10 +285,72 @@ class PhynDevice:
         seconds = int(interval.total_seconds()) if interval else 60
         return max(1, min(60, seconds))
 
+    def _state_fetch_due(self) -> bool:
+        """Return True when the REST state endpoint should be called.
+
+        ``last_updated`` is refreshed by every state source (REST, realtime
+        push, local polling), so it alone would let a busy push feed or
+        healthy local polling suppress REST indefinitely. REST is the only
+        source of some fields (fw_version, online_status, serial_number), so
+        it is also fetched whenever the last REST fetch is older than
+        CLOUD_STATE_MAX_AGE.
+        """
+        now = time.time()
+        last_updated = self._device_state.get("last_updated")
+        if last_updated is None or last_updated <= math.floor(now) - self._state_throttle_seconds:
+            return True
+        return now - self._rest_state_ts >= CLOUD_STATE_MAX_AGE.total_seconds()
+
+    async def _fetch_device_state(self) -> dict[str, Any] | None:
+        """Fetch REST state when due; return None when the fetch was skipped."""
+        if not self._state_fetch_due():
+            return None
+        state: dict[str, Any] = await self._coordinator.api_client.device.get_state(
+            self._phyn_device_id
+        )
+        return state
+
+    def _merge_device_state(self, data: dict[str, Any]) -> None:
+        """Merge a REST state payload and stamp both freshness markers."""
+        now = time.time()
+        self._device_state.update(data)
+        self._device_state["last_updated"] = math.floor(now)
+        self._rest_state_ts = now
+
     async def _update_device_state(self, *_) -> None:
         """Update the device state from the API."""
-        if 'last_updated' not in self._device_state or self._device_state['last_updated'] <= (math.floor(time.time()) - self._state_throttle_seconds):
-            self._device_state.update(await self._coordinator.api_client.device.get_state(
-                self._phyn_device_id
-            ))
-            self._device_state['last_updated'] = math.floor(time.time())
+        data = await self._fetch_device_state()
+        if data is not None:
+            self._merge_device_state(data)
+
+    async def _run_if_due(
+        self, key: str, interval: timedelta, func: Callable[[], Awaitable[None]]
+    ) -> None:
+        """Run *func* when *interval* has passed since its last success.
+
+        Cadences are wall-clock based so they hold whatever the polling
+        interval is. A failed run is retried on the next cycle.
+        """
+        now = time.monotonic()
+        last = self._last_run.get(key)
+        if last is not None and now - last < interval.total_seconds():
+            return
+        await func()
+        self._last_run[key] = now
+
+    @staticmethod
+    async def _gather(*calls: Awaitable[None]) -> None:
+        """Run *calls* concurrently and re-raise the first failure.
+
+        Every call finishes before an error is raised, so none is left
+        running unobserved. Authentication errors take precedence so a
+        rejected login always reaches the reauth flow.
+        """
+        results = await asyncio.gather(*calls, return_exceptions=True)
+        errors = [r for r in results if isinstance(r, BaseException)]
+        if not errors:
+            return
+        for error in errors:
+            if isinstance(error, AuthenticationError):
+                raise error
+        raise errors[0]

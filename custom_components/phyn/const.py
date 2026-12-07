@@ -36,6 +36,21 @@ DEFAULT_UPDATE_INTERVAL = 60
 MIN_UPDATE_INTERVAL = 30
 MAX_UPDATE_INTERVAL = 600
 
+# Per-device budget for one cloud update cycle (all of a device's REST calls).
+DEVICE_UPDATE_TIMEOUT = 20
+
+# Slow-moving cloud data is refreshed on wall-clock cadences, independent of
+# the polling interval. Settings (auto shutoff, away mode, leak-test
+# scheduler) are written optimistically by this integration, so the refresh
+# only has to pick up changes made in the Phyn app.
+SETTINGS_REFRESH_INTERVAL = timedelta(minutes=5)
+HEALTH_TEST_REFRESH_INTERVAL = timedelta(minutes=10)
+FIRMWARE_REFRESH_INTERVAL = timedelta(hours=1)
+# Realtime pushes and local polling stand in for the REST state fetch, but
+# only the REST state carries some fields (fw_version, online_status, serial).
+# Fetch it at least this often regardless.
+CLOUD_STATE_MAX_AGE = timedelta(minutes=10)
+
 # Local (LAN) access to Phyn Plus devices over the JNAP protocol.
 # Maps phyn device_id -> IP/host on the local network. See LOCAL_ACCESS.md.
 CONF_LOCAL_HOSTS = "local_hosts"

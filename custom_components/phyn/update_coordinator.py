@@ -1,8 +1,8 @@
 """Phyn device object."""
 from __future__ import annotations
 
+import asyncio
 import contextlib
-from asyncio import timeout
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -16,6 +16,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import (
     CONF_UPDATE_INTERVAL,
     DEFAULT_UPDATE_INTERVAL,
+    DEVICE_UPDATE_TIMEOUT,
     LOGGER,
 )
 from .const import (
@@ -31,6 +32,16 @@ STATE_FETCH_FAILURE_THRESHOLD = 3  # ~3 min at 60s polls before surfacing Update
 
 if TYPE_CHECKING:
     from .devices.base import PhynDevice
+
+
+def _auth_failed(error: Exception) -> ConfigEntryAuthFailed:
+    """Wrap an aiophyn authentication error for Home Assistant's reauth flow."""
+    failure = ConfigEntryAuthFailed(
+        translation_domain=PHYN_DOMAIN,
+        translation_key="auth_failed",
+    )
+    failure.__cause__ = error
+    return failure
 
 class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
     """Update coordinator for Phyn devices"""
@@ -64,6 +75,7 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
         super().__init__(
             hass,
             LOGGER,
+            config_entry=config_entry,
             name=f"{PHYN_DOMAIN}-coordinator",
             update_interval=update_interval,
         )
@@ -112,69 +124,102 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
         """Return list of devices."""
         return self._devices
 
-    async def _async_update_data(self) -> None:
-        """Update data via library."""
-        try:
-            self._alert_active_summary = await self.api_client.alert.get_active_summary(
-                self.api_client.username, "unresolved"
-            )
-        except AuthenticationError:
-            raise
-        except Exception as err:  # noqa: BLE001
-            LOGGER.warning("Could not fetch alert active summary: %s", err)
+    async def _async_fetch_alerts(self) -> None:
+        """Fetch the account alert summary and each home's latest alerts.
 
+        All calls run concurrently. Failures other than authentication are
+        logged and leave the previous cached alerts in place.
+        """
+        api = self.api_client
         # Fetch-limit difference is deliberate, see docs/operations.md.
         alert_limit = 50 if not self._alert_initial_fetch_done else 20
 
-        home_ids = {device.home_id for device in self._devices}
-        for home_id in home_ids:
-            # Request only the union of alert types declared by devices in this
-            # home.  Homes with no alert-consuming devices skip the call entirely.
-            types = sorted({
-                t
-                for device in self._devices
-                if device.home_id == home_id
-                for t in device.ALERT_EVENT_TYPES
-            })
-            if not types:
-                continue
-            try:
-                self._alert_latest_by_home[home_id] = await self.api_client.alert.get_latest(
-                    self.api_client.username,
-                    home_id,
-                    alert_type=types,
-                    limit=alert_limit,
+        # Request only the union of alert types declared by devices in each
+        # home. Homes with no alert-consuming devices skip the call entirely.
+        types_by_home: dict[str, set[str]] = {}
+        for device in self._devices:
+            types_by_home.setdefault(device.home_id, set()).update(
+                device.ALERT_EVENT_TYPES
+            )
+        homes = [(home_id, sorted(types)) for home_id, types in types_by_home.items() if types]
+
+        summary, *latest = await asyncio.gather(
+            api.alert.get_active_summary(api.username, "unresolved"),
+            *(
+                api.alert.get_latest(
+                    api.username, home_id, alert_type=types, limit=alert_limit
                 )
-            except AuthenticationError:
-                raise
-            except Exception as err:  # noqa: BLE001
-                LOGGER.warning("Could not fetch latest alerts for home %s: %s", home_id, err)
+                for home_id, types in homes
+            ),
+            return_exceptions=True,
+        )
+        results = [summary, *latest]
+        for result in results:
+            if isinstance(result, AuthenticationError):
+                raise _auth_failed(result)
+            if isinstance(result, BaseException) and not isinstance(result, Exception):
+                raise result
+
+        if isinstance(summary, BaseException):
+            LOGGER.warning("Could not fetch alert active summary: %s", summary)
+        else:
+            self._alert_active_summary = summary
+        for (home_id, _types), result in zip(homes, latest, strict=True):
+            if isinstance(result, BaseException):
+                LOGGER.warning("Could not fetch latest alerts for home %s: %s", home_id, result)
+            else:
+                self._alert_latest_by_home[home_id] = result
 
         self._alert_initial_fetch_done = True
 
-        last_state_error: RequestError | None = None
-        for device in self._devices:
-            try:
-                async with timeout(20):
-                    await device.async_update_data()
-            except AuthenticationError as error:
-                raise ConfigEntryAuthFailed(
-                    translation_domain="phyn",
-                    translation_key="auth_failed",
-                ) from error
-            except RequestError as error:
-                last_state_error = error
-                break
+    async def _async_update_device(self, device: PhynDevice) -> None:
+        """Update one device within its time budget."""
+        async with asyncio.timeout(DEVICE_UPDATE_TIMEOUT):
+            await device.async_update_data()
 
-        if last_state_error is not None:
+    async def _async_update_devices(self) -> Exception | None:
+        """Update every device concurrently.
+
+        Returns the last transient error (``RequestError`` or timeout), if
+        any; devices that succeeded keep their fresh state either way.
+        Authentication failures raise ``ConfigEntryAuthFailed`` and anything
+        unexpected is re-raised.
+        """
+        results = await asyncio.gather(
+            *(self._async_update_device(device) for device in self._devices),
+            return_exceptions=True,
+        )
+        transient: Exception | None = None
+        for device, result in zip(self._devices, results, strict=True):
+            if result is None:
+                continue
+            if isinstance(result, AuthenticationError):
+                raise _auth_failed(result)
+            if isinstance(result, RequestError):
+                transient = result
+            elif isinstance(result, TimeoutError):
+                transient = TimeoutError(f"Timed out updating Phyn device {device.id}")
+            else:
+                raise result
+            LOGGER.debug("Transient error updating %s: %s", device.id, transient)
+        return transient
+
+    async def _async_update_data(self) -> None:
+        """Update data via library."""
+        await self._async_fetch_alerts()
+
+        state_error = await self._async_update_devices()
+        if state_error is not None:
             self._state_fetch_failures += 1
             if self._state_fetch_failures >= STATE_FETCH_FAILURE_THRESHOLD:
-                raise UpdateFailed(last_state_error) from last_state_error
+                raise UpdateFailed(
+                    f"Error fetching Phyn device state: {state_error}"
+                ) from state_error
             LOGGER.warning(
                 "Transient error fetching Phyn device state (%s/%s): %s",
                 self._state_fetch_failures,
                 STATE_FETCH_FAILURE_THRESHOLD,
-                last_state_error,
+                state_error,
             )
             return
 

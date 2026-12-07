@@ -15,6 +15,46 @@ fetch limit differs between the first poll and subsequent polls:
   (60 seconds) will be at the top of the most-recent list, so a small limit
   is sufficient once the seed is in place.
 
+## Update cycle and transient errors
+
+Each poll fetches the alert summary and every home's latest alerts
+concurrently, then updates all devices concurrently, each within
+`DEVICE_UPDATE_TIMEOUT` (20 seconds). Devices raise aiophyn errors as they
+are; the coordinator is the one place that classifies them:
+
+- `AuthenticationError` from any call starts the reauth flow.
+- `RequestError` and timeouts are transient. Devices that succeeded keep
+  their fresh state, and `UpdateFailed` (entities unavailable) is raised only
+  after `STATE_FETCH_FAILURE_THRESHOLD` (3) failed polls in a row.
+- Anything else is re-raised as unexpected.
+
+Before this, devices converted `RequestError` to `UpdateFailed` themselves,
+so the threshold never applied and one cloud error made every entity
+unavailable. A failing device also stopped the devices after it from
+updating.
+
+Slow-moving data is refreshed on wall-clock cadences, so they hold at any
+polling interval: auto shutoff and preferences every
+`SETTINGS_REFRESH_INTERVAL` (5 minutes; this integration writes them
+optimistically, so the refresh only picks up changes made in the Phyn app),
+leak (health) tests every `HEALTH_TEST_REFRESH_INTERVAL` (10 minutes) and
+firmware every `FIRMWARE_REFRESH_INTERVAL` (1 hour). A failed fetch is
+retried on the next poll.
+
+## REST state freshness
+
+MQTT pushes and local polling stamp `last_updated`, which normally lets the
+REST state call be skipped. Only REST carries `fw_version`, `online_status`
+and `serial_number`, so on a busy push feed or with local polling those went
+stale indefinitely (an installed firmware update kept showing as pending).
+REST state is now also fetched whenever the last REST fetch is older than
+`CLOUD_STATE_MAX_AGE` (10 minutes).
+
+On a Phyn Plus the REST request runs outside the state lock, so pushes and
+local polls no longer wait behind a cloud round trip. If one of them writes
+while the request is in flight, its keys (`REALTIME_STATE_KEYS`) are newer
+and are kept over the REST payload's.
+
 ## MQTT reconnect fallback
 
 The Phyn Plus's realtime state arrives over the cloud MQTT feed. If MQTT

@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 import time
-from asyncio import timeout
 from collections import defaultdict
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from aiophyn.errors import RequestError
 from homeassistant.components.recorder.statistics import (
     StatisticData,
     StatisticMeanType,
@@ -15,7 +13,6 @@ from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
 )
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
-from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
@@ -25,6 +22,7 @@ from ..const import (
     DEFAULT_DEAD_AFTER_HOURS,
     DEFAULT_LOW_BATTERY_THRESHOLD,
     DOMAIN,
+    FIRMWARE_REFRESH_INTERVAL,
     LOGGER,
 )
 from ..entities.base import (
@@ -204,22 +202,19 @@ class PhynWaterSensorDevice(PhynDevice):
             return None
         return dt_util.utc_from_timestamp(self._last_statistics_ts)
 
-    async def async_update_data(self):
-        """Update data via library."""
-        try:
-            async with timeout(20):
-                await self._update_device_state()
-                await self._update_device()
-                await self._update_alerts()
-                await self._update_alert_events()
+    async def async_update_data(self) -> None:
+        """Update data via library.
 
-                #Update every hour
-                if self._update_count % 60 == 0:
-                    await self._update_firmware_information()
-
-                self._update_count += 1
-        except (RequestError) as error:
-            raise UpdateFailed(error) from error
+        Errors propagate to the coordinator, which decides whether they are
+        transient.
+        """
+        await self._update_device_state()
+        await self._update_device()
+        await self._update_alerts()
+        await self._update_alert_events()
+        await self._run_if_due(
+            "firmware", FIRMWARE_REFRESH_INTERVAL, self._update_firmware_information
+        )
 
     async def _update_device(self, *_) -> None:
         """Update the device state from the API."""

@@ -273,3 +273,82 @@ async def test_local_scheduler_held_after_cloud_write():
     device._scheduler_set_ts -= 61
     await _apply(device, {"scheduler_enable": False})
     assert device.scheduled_leak_test_enabled is False
+
+
+# --- REST state freshness and update cadence ---
+
+
+def _api_device():
+    from datetime import timedelta
+
+    device = make_device()
+    device._coordinator.update_interval = timedelta(seconds=60)
+    api = device._coordinator.api_client.device
+    api.get_state = AsyncMock(return_value={"fw_version": "100"})
+    api.get_consumption = AsyncMock(return_value={})
+    api.get_autoshuftoff_status = AsyncMock(return_value={})
+    api.get_device_preferences = AsyncMock(return_value=[])
+    api.get_health_tests = AsyncMock(return_value={"data": []})
+    api.get_latest_firmware_info = AsyncMock(return_value=[{}])
+    return device, api
+
+
+async def test_push_does_not_suppress_rest_state_forever():
+    """Fields only REST carries (fw_version) still refresh while pushes flow."""
+    from custom_components.phyn.const import CLOUD_STATE_MAX_AGE
+
+    device, api = _api_device()
+    await device._update_device_state()
+    assert api.get_state.await_count == 1
+
+    # A push stamps last_updated; REST is fresh, so no fetch.
+    await device.on_device_update(device.id, {"flow": {"v": 1.0}})
+    await device._update_device_state()
+    assert api.get_state.await_count == 1
+
+    # Once the last REST fetch is older than the max age, fetch despite pushes.
+    device._rest_state_ts -= CLOUD_STATE_MAX_AGE.total_seconds()
+    await device.on_device_update(device.id, {"flow": {"v": 1.0}})
+    await device._update_device_state()
+    assert api.get_state.await_count == 2
+
+
+async def test_push_during_rest_fetch_wins():
+    """A push that lands while REST is in flight is newer and must be kept.
+
+    Also proves the REST request runs outside the state lock: the push
+    handler takes the lock, so holding it during the fetch would deadlock.
+    """
+    device, api = _api_device()
+
+    async def get_state(_device_id):
+        await device.on_device_update(device.id, {"sov_state": "Close"})
+        return {"sov_status": {"v": "Open"}, "fw_version": "200"}
+
+    api.get_state = AsyncMock(side_effect=get_state)
+    await device._update_device_state()
+    assert device._device_state["sov_status"] == {"v": "Close"}
+    assert device._device_state["fw_version"] == "200"
+    assert device.valve_open is False
+
+
+async def test_slow_data_refreshes_on_wall_clock_cadence():
+    device, api = _api_device()
+    await device.async_update_data()
+    await device.async_update_data()
+    assert api.get_consumption.await_count == 2
+    assert api.get_autoshuftoff_status.await_count == 1
+    assert api.get_device_preferences.await_count == 1
+    assert api.get_health_tests.await_count == 1
+    assert api.get_latest_firmware_info.await_count == 1
+
+
+async def test_failed_slow_fetch_retries_next_cycle_and_propagates():
+    from aiophyn.errors import RequestError
+
+    device, api = _api_device()
+    api.get_latest_firmware_info = AsyncMock(side_effect=[RequestError("boom"), [{}]])
+    with pytest.raises(RequestError):
+        await device.async_update_data()
+    await device.async_update_data()
+    assert api.get_latest_firmware_info.await_count == 2

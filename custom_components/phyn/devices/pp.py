@@ -3,24 +3,25 @@ from __future__ import annotations
 
 import math
 import time
-from asyncio import Lock, timeout
+from asyncio import Lock
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import homeassistant.util.dt as dt_util
-from aiophyn.errors import RequestError
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.event import async_track_time_interval
-from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from ..const import (
     CONF_LOCAL_HOSTS,
     CONF_LOCAL_POLL_INTERVAL,
     DEFAULT_LOCAL_POLL_INTERVAL,
+    FIRMWARE_REFRESH_INTERVAL,
     FLOW_MEAN_MAX_AGE,
+    HEALTH_TEST_REFRESH_INTERVAL,
     LOCAL_FAILURE_THRESHOLD,
     LOGGER,
+    SETTINGS_REFRESH_INTERVAL,
 )
 from ..entities.base import (
     PhynAlertEvent,
@@ -72,6 +73,19 @@ LOCAL_SOV_STATE_MAP: dict[str, str] = {
 #: cannot flip the switch back.
 SCHEDULER_LOCAL_HOLD_SECONDS = 60
 
+#: State keys the realtime push and local polling also write. A REST state
+#: payload that was in flight while one of those sources updated the state is
+#: older than what they wrote, so these keys are dropped from it.
+REALTIME_STATE_KEYS: frozenset[str] = frozenset({
+    "consumption",
+    "flow",
+    "flow_state",
+    "pressure",
+    "signal_strength",
+    "sov_status",
+    "temperature",
+})
+
 class PhynPlusDevice(PhynDevice):
     """Phyn device object."""
 
@@ -110,6 +124,8 @@ class PhynPlusDevice(PhynDevice):
         self._latest_health_test: dict[str, Any] | None = None
         self._rt_device_state: dict[str, Any] = {}
         self._state_lock: Lock = Lock()
+        #: Bumped by every realtime (push or local) state write.
+        self._rt_generation: int = 0
 
         # Local (LAN) JNAP access — see LOCAL_ACCESS.md. Configured per device
         # via the integration options (or auto-configured by DHCP discovery).
@@ -162,28 +178,30 @@ class PhynPlusDevice(PhynDevice):
         if self._local_host:
             self.entities.append(PhynLocalConnectivitySensor(self))
 
-    async def async_update_data(self):
-        """Update data via library."""
-        try:
-            async with timeout(20):
-                await self._update_device_state()
-                await self._update_alerts()
-                await self._update_alert_events()
-                await self._update_autoshutoff()
-                await self._update_device_preferences()
-                await self._update_consumption_data()
+    async def async_update_data(self) -> None:
+        """Update data via library.
 
-                #Update every 10 minutes
-                if self._update_count % 10 == 0:
-                    await self._update_device_health_tests()
+        Alerts come from the coordinator's cache; the REST calls run
+        concurrently. Errors propagate to the coordinator, which decides
+        whether they are transient.
+        """
+        await self._update_alerts()
+        await self._update_alert_events()
+        await self._gather(
+            self._update_device_state(),
+            self._update_consumption_data(),
+            self._run_if_due("settings", SETTINGS_REFRESH_INTERVAL, self._update_settings),
+            self._run_if_due(
+                "health_tests", HEALTH_TEST_REFRESH_INTERVAL, self._update_device_health_tests
+            ),
+            self._run_if_due(
+                "firmware", FIRMWARE_REFRESH_INTERVAL, self._update_firmware_information
+            ),
+        )
 
-                #Update every hour
-                if (self._update_count % 60 == 0):
-                    await self._update_firmware_information()
-                
-                self._update_count += 1
-        except (RequestError) as error:
-            raise UpdateFailed(error) from error
+    async def _update_settings(self) -> None:
+        """Refresh auto shutoff and device preferences together."""
+        await self._gather(self._update_autoshutoff(), self._update_device_preferences())
 
     @property
     def consumption(self) -> float | None:
@@ -554,6 +572,7 @@ class PhynPlusDevice(PhynDevice):
             return
 
         async with self._state_lock:
+            self._rt_generation += 1
             self._device_state.update(update_data)
             # Mirror what the MQTT push handler maintains so entities that
             # read the realtime dict (flow state, consumption) stay in sync.
@@ -692,20 +711,32 @@ class PhynPlusDevice(PhynDevice):
             self._last_known_valve_state = sov_status.get("v") == "Open"
 
     async def _update_device_state(self, *_) -> None:
-        """Update the device state from the API."""
+        """Update the device state from the API.
+
+        The request runs outside ``_state_lock`` so realtime pushes and local
+        polls are not held up behind a cloud round trip. If one of them wrote
+        state while the request was in flight, its keys are newer than the
+        REST payload's and are kept.
+        """
+        generation = self._rt_generation
+        state_data = await self._fetch_device_state()
+        if state_data is None:
+            return
         async with self._state_lock:
-            if 'last_updated' not in self._device_state or self._device_state['last_updated'] <= (math.floor(time.time()) - 60):
-                state_data = await self._coordinator.api_client.device.get_state(
-                    self._phyn_device_id
-                )
-                self._device_state.update(state_data)
-                self._device_state['last_updated'] = math.floor(time.time())
-                self._update_last_known_valve_state()
+            if self._rt_generation != generation:
+                state_data = {
+                    key: value
+                    for key, value in state_data.items()
+                    if key not in REALTIME_STATE_KEYS
+                }
+            self._merge_device_state(state_data)
+            self._update_last_known_valve_state()
 
     async def on_device_update(self, device_id, data):
         if device_id == self._phyn_device_id:
             self._last_push_ts = time.time()
             async with self._state_lock:
+                self._rt_generation += 1
                 self._rt_device_state = data
 
                 update_data = {}

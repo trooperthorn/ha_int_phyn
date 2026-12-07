@@ -208,7 +208,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: PhynConfigEntry) -> bool
         else:
             raise error
 
-    homes = await client.home.get_homes(entry.data[CONF_USERNAME])
+    try:
+        homes = await client.home.get_homes(entry.data[CONF_USERNAME])
+    except AuthenticationError as error:
+        raise ConfigEntryAuthFailed(
+            translation_domain=DOMAIN,
+            translation_key="auth_failed",
+        ) from error
+    except RequestError as error:
+        raise ConfigEntryNotReady from error
 
     _LOGGER.debug("Phyn homes: %s", homes)
 
@@ -262,7 +270,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: PhynConfigEntry) -> bool
                 )
         entry.runtime_data = PhynRuntimeData(client=client, coordinator=coordinator)
 
-        await coordinator.async_refresh()
+        # Raises ConfigEntryNotReady (or ConfigEntryAuthFailed) so Home
+        # Assistant retries setup instead of loading with empty state.
+        await coordinator.async_config_entry_first_refresh()
         await coordinator.async_setup()
 
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

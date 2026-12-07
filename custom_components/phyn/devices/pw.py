@@ -357,34 +357,11 @@ class PhynWaterSensorDevice(PhynDevice):
             )
 
     async def async_setup(self) -> None:
-        """Subscribe to real-time cloud pushes for this sensor.
+        """Set up the sensor without a cloud push subscription.
 
-        PW1 pucks are battery powered and only phone home when they have
-        something to say (water detected, threshold crossed, periodic
-        check-in). Subscribing to the device's app-subscription topic lets a
-        push trigger an immediate coordinator refresh instead of waiting for
-        the next poll — turning leak detection latency from up-to-a-minute
-        into a couple of seconds.
+        PW1 sensors are not subscribed to ``prd/app_subscriptions/<id>``.
+        Phyn's MQTT broker closes the whole connection right after a PW1
+        topic is subscribed, which also cuts off the Phyn Plus push feed.
+        PW1 state comes from the REST poll, as upstream has always done.
+        See docs/decisions.md, 2026-12-07 PW1 push entry.
         """
-        await self._coordinator.api_client.mqtt.add_event_handler(
-            "update", self.on_device_update
-        )
-        await self._coordinator.async_subscribe_push(
-            f"prd/app_subscriptions/{self._phyn_device_id}"
-        )
-
-    async def on_device_update(self, device_id: str, data: dict) -> None:
-        """Handle a real-time MQTT push for this sensor.
-
-        The push payload schema for PW1 devices is not documented, so rather
-        than guessing at field mappings the payload is logged and a prompt
-        full refresh is requested (with the state-fetch throttle bypassed) so
-        alerts and readings are pulled through the well-understood REST path
-        within seconds.
-        """
-        if device_id != self._phyn_device_id:
-            return
-        LOGGER.debug("PW1 %s push update: %s", device_id, data)
-        # Bypass the 60s state-fetch throttle so the refresh is not a no-op.
-        self._device_state.pop("last_updated", None)
-        await self._coordinator.async_request_refresh()

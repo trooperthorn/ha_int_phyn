@@ -14,7 +14,7 @@ This integration currently provides the following capabilities:
 - Shutoff valve control (`valve` entity; local-first when configured)
 - Leak testing: on-demand leak test action, leak test running/warning/leak-detected sensors, last-leak-test timestamp with full result details, scheduled leak test control
 - Alert binary sensors (leak, pinhole leak, recurring flow, freeze warning, high pressure, battery, temperature, humidity, water detected) and an **Alert event entity** for automations
-- Phyn Smart Water Sensor (PW1) support: water detected, humidity, air temperature, battery, last-reading timestamp, with realtime push so leak events arrive in seconds
+- Phyn Smart Water Sensor (PW1) support: water detected, humidity, air temperature, battery, last-reading timestamp, refreshed by the cloud poll
 - Away mode and auto-shutoff control, including a timed **pause auto shutoff** action
 - Diagnostics: per-device connectivity (cloud + local), WiFi signal strength, downloadable diagnostics report
 - Automation **blueprints** for leak response, freeze protection, prolonged water running, livestock water supply watch, Phyn alerts, device offline, missed leak tests, and water sensor low or dead batteries
@@ -62,7 +62,7 @@ To enable it, either:
 1. **Automatic:** when Home Assistant sees the Phyn Plus request a DHCP lease (MAC prefix `28:F5:37`), the integration verifies the device's identity over the local API and stores its IP automatically, including after the device's IP changes.
 2. **Manual:** enter the device's IP in **Configure → Local IP for …**. The integration verifies the address answers as *that* Phyn device before saving.
 
-A DHCP reservation for the Phyn Plus in your router is recommended. Local access is verified on PP2 hardware (firmware 4.9.x); PP1 owners are welcome to try it and report results. PW1 water sensor pucks have no local interface (battery devices, cloud only), but their cloud push subscription delivers leak events within seconds. Full research notes: [LOCAL_ACCESS.md](LOCAL_ACCESS.md).
+A DHCP reservation for the Phyn Plus in your router is recommended. Local access is verified on PP2 hardware (firmware 4.9.x); PP1 owners are welcome to try it and report results. PW1 water sensor pucks have no local interface (battery devices, cloud only); they update on the cloud poll, because Phyn's broker refuses their push topics. Full research notes: [LOCAL_ACCESS.md](LOCAL_ACCESS.md).
 
 To check which of your devices answer locally, run the bundled probe from any machine on the same network (requires only Python 3.11+):
 

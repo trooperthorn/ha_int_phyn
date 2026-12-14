@@ -163,15 +163,15 @@ def test_mac_connections_include_wifi_mac():
     """UniFi sees the PP2 Wi-Fi radio at the device id + 1 (28:..:df:85 for ..DF84)."""
     coordinator = MagicMock()
     coordinator.config_entry.options = {}
-    device = PhynPlusDevice(coordinator, "home1", "28F53743DF84", "PP2")
-    assert device.mac_addresses == {"28:f5:37:43:df:84", "28:f5:37:43:df:85"}
+    device = PhynPlusDevice(coordinator, "home1", "AABBCC000084", "PP2")
+    assert device.mac_addresses == {"aa:bb:cc:00:00:84", "aa:bb:cc:00:00:85"}
 
 
 def test_mac_connections_wrap_last_octet():
     coordinator = MagicMock()
     coordinator.config_entry.options = {}
-    device = PhynPlusDevice(coordinator, "home1", "28F53743DFFF", "PP2")
-    assert device.mac_addresses == {"28:f5:37:43:df:ff", "28:f5:37:43:e0:00"}
+    device = PhynPlusDevice(coordinator, "home1", "AABBCC0000FF", "PP2")
+    assert device.mac_addresses == {"aa:bb:cc:00:00:ff", "aa:bb:cc:00:01:00"}
 
 
 # --- local attribute/get mapping (fw 4.9.5.4 vocabulary) ---

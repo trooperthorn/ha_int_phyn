@@ -184,6 +184,6 @@ they share a connection, so each Phyn device presents its MAC as a
 
 The Phyn device id is the MAC without separators. On a PW1 water sensor it
 is the Wi-Fi MAC UniFi sees. On a Phyn Plus the Wi-Fi radio is the device id
-plus one (field case: id `28F53743DF84`, UniFi client `28:f5:37:43:df:85`),
+plus one (for example id `AABBCC000084`, UniFi client `aa:bb:cc:00:00:85`),
 so both addresses are presented. Core merges new connections into the
 existing device on the next setup.

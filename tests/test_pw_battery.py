@@ -119,8 +119,8 @@ def test_battery_alert_stays_available_when_offline():
 def test_water_sensor_mac_is_device_id():
     coordinator = MagicMock()
     coordinator.config_entry.options = {}
-    device = PhynWaterSensorDevice(coordinator, "home1", "28F53742135F", "PW1")
-    assert device.mac_addresses == {"28:f5:37:42:13:5f"}
+    device = PhynWaterSensorDevice(coordinator, "home1", "AABBCC00005F", "PW1")
+    assert device.mac_addresses == {"aa:bb:cc:00:00:5f"}
 
 
 async def test_setup_does_not_subscribe_to_push():

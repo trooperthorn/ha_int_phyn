@@ -79,8 +79,19 @@ class PhynEntity(Entity):
 
     @property
     def available(self) -> bool:
-        """Return True if device is available."""
-        return self._device.available
+        """Return True if the device is available and its data is current."""
+        return self._data_current and self._device.available
+
+    @property
+    def _data_current(self) -> bool:
+        """Return True while something still updates what this entity reads.
+
+        That is cloud polling for every entity, or a live feed (push or local
+        polling) for those whose ``realtime_keys`` it carries.
+        """
+        return self._device.coordinator.last_update_success or not (
+            self.realtime_keys.isdisjoint(self._device.live_keys)
+        )
 
     async def async_update(self) -> None:
         """Refresh through the coordinator (``homeassistant.update_entity``)."""
@@ -139,6 +150,15 @@ class PhynAlertEvent(PhynEntity, EventEntity):
     def __init__(self, device: PhynDevice) -> None:
         """Initialize the alert event entity."""
         super().__init__("alert_event", "Alert", device)
+
+    @property
+    def available(self) -> bool:
+        """Ignore stopped polling: an event is momentary, so never stale.
+
+        New alerts are written during the recovery poll, before the
+        coordinator counts it as a success. Going by that would drop them.
+        """
+        return self._device.available
 
     async def async_added_to_hass(self) -> None:
         """Subscribe to new alerts from the device when added to HA."""

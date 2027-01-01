@@ -320,7 +320,7 @@ class PhynValve(PhynEntity, ValveEntity):
     @property
     def available(self) -> bool:
         """Unavailable as soon as the device drops; a stale valve state misleads."""
-        return self._device.online
+        return self._data_current and self._device.online
 
     async def async_open_valve(self) -> None:
         """Open the valve (local-first with cloud fallback)."""

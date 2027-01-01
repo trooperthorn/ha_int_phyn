@@ -4,6 +4,7 @@
             "already_configured": "Device is already configured",
             "local_host_configured": "Local network access for the discovered Phyn Plus was configured automatically.",
             "not_phyn_local": "The discovered device does not answer as a Phyn device on the local network.",
+            "reauth_successful": "Signed in to Phyn successfully.",
             "reconfigure_successful": "Phyn was reconfigured successfully."
         },
         "error": {

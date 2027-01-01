@@ -90,6 +90,11 @@ class PhynDevice:
         return time.time() - offline_since / 1000 < OFFLINE_GRACE.total_seconds()
     
     @property
+    def live_keys(self) -> frozenset[str]:
+        """Return the state keys a feed other than cloud polling keeps current."""
+        return frozenset()
+
+    @property
     def coordinator(self) -> PhynDataUpdateCoordinator:
         """Return update coordinator"""
         return self._coordinator

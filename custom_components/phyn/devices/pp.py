@@ -87,6 +87,10 @@ REALTIME_STATE_KEYS: frozenset[str] = frozenset({
     "temperature",
 })
 
+#: State keys each feed keeps current, in the ``realtime_keys`` vocabulary.
+PUSH_KEYS: frozenset[str] = (REALTIME_STATE_KEYS - {"signal_strength"}) | {"last_push"}
+LOCAL_KEYS: frozenset[str] = REALTIME_STATE_KEYS | {"scheduler_enable"}
+
 class PhynPlusDevice(PhynDevice):
     """Phyn device object."""
 
@@ -356,6 +360,16 @@ class PhynPlusDevice(PhynDevice):
         if self._local_active:
             return True
         return super().available
+
+    @property
+    def live_keys(self) -> frozenset[str]:
+        """Return the state keys the push feed or local polling keeps current."""
+        keys: frozenset[str] = frozenset()
+        if self._coordinator.api_client.mqtt.is_connected():
+            keys |= PUSH_KEYS
+        if self._local_active:
+            keys |= LOCAL_KEYS
+        return keys
 
     @property
     def local_host(self) -> str | None:

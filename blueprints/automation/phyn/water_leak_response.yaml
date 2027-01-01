@@ -54,7 +54,11 @@ max_exceeded: silent
 triggers:
   - trigger: state
     entity_id: !input leak_sensors
-    from: "off"
+    # A leak that starts while the cloud is unreachable is first seen as the
+    # sensor comes back.
+    from:
+      - "off"
+      - unavailable
     to: "on"
 
 variables:

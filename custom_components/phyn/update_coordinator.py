@@ -33,6 +33,7 @@ from .const import (
 from .devices.pc import PhynClassicDevice
 from .devices.pp import PhynPlusDevice
 from .devices.pw import PhynWaterSensorDevice
+from .exceptions import is_login_rejected
 from .push import async_resubscribe, async_subscribe, unacked_topics
 
 MQTT_DOWN_RECONNECT_THRESHOLD = 2
@@ -155,11 +156,12 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
         """Return list of devices."""
         return self._devices
 
-    async def _async_fetch_alerts(self) -> None:
+    async def _async_fetch_alerts(self) -> AuthenticationError | None:
         """Fetch the account alert summary and each home's latest alerts.
 
-        All calls run concurrently. Failures other than authentication are
-        logged and leave the previous cached alerts in place.
+        All calls run concurrently. Failures other than a rejected login are
+        logged and leave the previous cached alerts in place. Returns the
+        error when a request was refused, so the caller can count it.
         """
         api = self.api_client
         # Fetch-limit difference is deliberate, see docs/operations.md.
@@ -185,9 +187,12 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
             return_exceptions=True,
         )
         results = [summary, *latest]
+        refused: AuthenticationError | None = None
         for result in results:
             if isinstance(result, AuthenticationError):
-                raise _auth_failed(result)
+                if is_login_rejected(result):
+                    raise _auth_failed(result)
+                refused = result
             if isinstance(result, BaseException) and not isinstance(result, Exception):
                 raise result
 
@@ -202,6 +207,7 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
                 self._alert_latest_by_home[home_id] = result
 
         self._alert_initial_fetch_done = True
+        return refused
 
     async def _async_update_device(self, device: PhynDevice) -> None:
         """Update one device within its time budget."""
@@ -211,10 +217,11 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
     async def _async_update_devices(self) -> Exception | None:
         """Update every device concurrently.
 
-        Returns the last transient error (``RequestError`` or a timeout), if
-        any, preferring one where the cloud answered over one where it did
-        not; devices that succeeded keep their fresh state either way. Authentication failures
-        raise ``ConfigEntryAuthFailed`` and anything unexpected is re-raised.
+        Returns the last transient error (``RequestError``, a refused request
+        or a timeout), if any, preferring one where the cloud answered over
+        one where it did not; devices that succeeded keep their fresh state
+        either way. A rejected login raises ``ConfigEntryAuthFailed`` and
+        anything unexpected is re-raised.
         """
         results = await asyncio.gather(
             *(self._async_update_device(device) for device in self._devices),
@@ -224,12 +231,12 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
         for device, result in zip(self._devices, results, strict=True):
             if result is None:
                 continue
-            if isinstance(result, AuthenticationError):
+            if is_login_rejected(result):
                 raise _auth_failed(result)
             error: Exception
             if isinstance(result, TimeoutError):
                 error = TimeoutError(f"Timed out updating Phyn device {device.id}")
-            elif isinstance(result, RequestError) or (
+            elif isinstance(result, (AuthenticationError, RequestError)) or (
                 isinstance(result, Exception) and _is_unreachable(result)
             ):
                 error = result
@@ -242,9 +249,9 @@ class PhynDataUpdateCoordinator(DataUpdateCoordinator[None]):
 
     async def _async_update_data(self) -> None:
         """Update data via library."""
-        await self._async_fetch_alerts()
+        alert_refusal = await self._async_fetch_alerts()
 
-        state_error = await self._async_update_devices()
+        state_error = await self._async_update_devices() or alert_refusal
         if state_error is not None:
             self._state_fetch_failures += 1
             if self._state_fetch_failures >= STATE_FETCH_FAILURE_THRESHOLD:

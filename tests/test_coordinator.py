@@ -25,7 +25,7 @@ from aiohttp import (  # noqa: E402
     ServerDisconnectedError,
 )
 from aiophyn.errors import AuthenticationError, RequestError  # noqa: E402
-from botocore.exceptions import EndpointConnectionError  # noqa: E402
+from botocore.exceptions import ClientError, EndpointConnectionError  # noqa: E402
 from botocore.exceptions import SSLError as BotocoreSSLError  # noqa: E402
 from homeassistant.exceptions import ConfigEntryAuthFailed  # noqa: E402
 from homeassistant.helpers.update_coordinator import (  # noqa: E402
@@ -129,20 +129,67 @@ async def test_devices_update_concurrently(hass):
     assert coordinator._state_fetch_failures == 0
 
 
-async def test_device_auth_error_triggers_reauth(hass):
-    device = make_fake_device("aa", side_effect=AuthenticationError("nope"))
+def login_rejected() -> AuthenticationError:
+    """Return what aiophyn raises when the sign-in service rejects the login."""
+    error = AuthenticationError("Unable to authenticate with Phyn")
+    error.__cause__ = ClientError(
+        {"Error": {"Code": "NotAuthorizedException"}}, "RespondToAuthChallenge"
+    )
+    return error
+
+
+def request_refused() -> AuthenticationError:
+    """Return what aiophyn raises when a request is refused after a fresh login."""
+    error = AuthenticationError("Unauthorized requesting https://api.example.invalid/")
+    error.__cause__ = ClientResponseError(MagicMock(), (), status=403)
+    return error
+
+
+async def test_rejected_login_on_device_triggers_reauth(hass):
+    device = make_fake_device("aa", side_effect=login_rejected())
     coordinator = make_coordinator(hass, device)
 
     with pytest.raises(ConfigEntryAuthFailed):
         await coordinator._async_update_data()
 
 
-async def test_alert_summary_auth_error_triggers_reauth(hass):
+async def test_rejected_login_on_alerts_triggers_reauth(hass):
     coordinator = make_coordinator(hass, make_fake_device("aa"))
-    coordinator.api_client.alert.get_active_summary.side_effect = AuthenticationError("nope")
+    coordinator.api_client.alert.get_active_summary.side_effect = login_rejected()
 
     with pytest.raises(ConfigEntryAuthFailed):
         await coordinator._async_update_data()
+
+
+@pytest.mark.parametrize("source", ["device", "alerts"])
+async def test_refused_request_keeps_polling_without_reauth(hass, source):
+    """A refused request with a good login fails like an outage and recovers.
+
+    The coordinator stops polling for good on ConfigEntryAuthFailed, so one
+    refusal used to freeze every cloud sensor until someone signed in again.
+    """
+    device = make_fake_device("aa")
+    coordinator = make_coordinator(hass, device)
+    unsubscribe = coordinator.async_add_listener(lambda: None)
+    call = (
+        device.async_update_data
+        if source == "device"
+        else coordinator.api_client.alert.get_active_summary
+    )
+
+    call.side_effect = request_refused()
+    for _ in range(STATE_FETCH_FAILURE_THRESHOLD - 1):
+        await coordinator.async_refresh()
+        assert coordinator.last_update_success is True
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success is False
+    assert coordinator._unsub_refresh is not None  # still polling
+    assert not hass.config_entries.flow.async_progress()
+
+    call.side_effect = None
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success is True
+    unsubscribe()
 
 
 async def test_alert_fetch_failure_keeps_previous_alerts(hass):

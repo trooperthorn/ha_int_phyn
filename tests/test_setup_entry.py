@@ -14,7 +14,8 @@ pytest.importorskip("aiophyn")
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from aiophyn.errors import RequestError  # noqa: E402
+from aiophyn.errors import AuthenticationError, RequestError  # noqa: E402
+from botocore.exceptions import ClientError  # noqa: E402
 from homeassistant.config_entries import ConfigEntryState  # noqa: E402
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME  # noqa: E402
 from homeassistant.helpers import instance_id  # noqa: E402
@@ -81,3 +82,48 @@ async def test_mqtt_disconnect_that_hangs_is_bounded(hass, caplog):
         await phyn._async_disconnect_mqtt(client)
 
     assert "Timed out waiting for MQTT disconnect" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("code", "state", "prompts"),
+    [
+        ("NotAuthorizedException", ConfigEntryState.SETUP_ERROR, 1),
+        ("TooManyRequestsException", ConfigEntryState.SETUP_RETRY, 0),
+    ],
+)
+async def test_setup_prompts_only_for_a_rejected_login(hass, code, state, prompts):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=1,
+        minor_version=4,
+        data={CONF_USERNAME: "user@example.com", CONF_PASSWORD: "secret"},
+    )
+    entry.add_to_hass(hass)
+    error = AuthenticationError("Unable to authenticate with Phyn")
+    error.__cause__ = ClientError({"Error": {"Code": code}}, "RespondToAuthChallenge")
+
+    with patch("custom_components.phyn.async_get_api", side_effect=error):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is state
+    assert len(hass.config_entries.flow.async_progress()) == prompts
+
+
+async def test_setup_retries_when_homes_are_refused_after_login(hass):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=1,
+        minor_version=4,
+        data={CONF_USERNAME: "user@example.com", CONF_PASSWORD: "secret"},
+    )
+    entry.add_to_hass(hass)
+    client = MagicMock()
+    client.home.get_homes = AsyncMock(side_effect=AuthenticationError("Unauthorized"))
+
+    with patch("custom_components.phyn.async_get_api", AsyncMock(return_value=client)):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert not hass.config_entries.flow.async_progress()

@@ -32,6 +32,7 @@ from .const import (
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
 )
+from .exceptions import is_login_rejected
 from .services import async_setup_services
 from .update_coordinator import PhynDataUpdateCoordinator
 
@@ -209,6 +210,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: PhynConfigEntry) -> bool
             client_id=client_id
         )
     except AuthenticationError as error:
+        if not is_login_rejected(error):
+            raise ConfigEntryNotReady from error
         raise ConfigEntryAuthFailed(
             translation_domain=DOMAIN,
             translation_key="auth_failed",
@@ -227,6 +230,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: PhynConfigEntry) -> bool
     try:
         homes = await client.home.get_homes(entry.data[CONF_USERNAME])
     except AuthenticationError as error:
+        if not is_login_rejected(error):
+            raise ConfigEntryNotReady from error
         raise ConfigEntryAuthFailed(
             translation_domain=DOMAIN,
             translation_key="auth_failed",

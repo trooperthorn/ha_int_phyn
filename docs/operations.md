@@ -22,10 +22,16 @@ concurrently, then updates all devices concurrently, each within
 `DEVICE_UPDATE_TIMEOUT` (20 seconds). Devices raise aiophyn errors as they
 are; the coordinator is the one place that classifies them:
 
-- `AuthenticationError` from any call starts the reauth flow.
+- A login the sign-in service rejected (`is_login_rejected`) starts the
+  reauth flow. Core stops polling at that point until someone signs in again.
+- Any other `AuthenticationError` is transient. aiophyn raises it when the
+  API refuses a request (401/403) twice with a login it renewed in between,
+  and when the sign-in service answers with something like throttling. The
+  login is good, so a prompt could not help, and stopping polling would freeze
+  every cloud sensor over one refusal. Setup retries on it too.
 - `RequestError` and timeouts are transient. Devices that succeeded keep
-  their fresh state, and `UpdateFailed` (entities unavailable) is raised only
-  after `STATE_FETCH_FAILURE_THRESHOLD` (3) failed polls in a row.
+  their fresh state, and `UpdateFailed` is raised only after
+  `STATE_FETCH_FAILURE_THRESHOLD` (3) failed polls in a row.
 - Token refresh failures that never reached the sign-in service (no
   connection, a dropped connection, or a timeout) are transient too. Since
   aiophyn 2026.11.1 they arrive as `RequestError` wrapping the botocore
@@ -154,6 +160,16 @@ until the device has been offline for `OFFLINE_GRACE` (20 minutes), measured
 from the `online_status` timestamp. The Online sensor reports the raw state
 (`PhynDevice.online`) and the valve goes unavailable immediately, because a
 stale valve state is misleading.
+
+When cloud polling is failing or has stopped, entities go unavailable unless
+a live feed still carries what they read: each entity's `realtime_keys` is
+checked against the device's `live_keys` (MQTT push while connected, local
+polling while healthy). Without this a water sensor kept reading dry with
+nothing polling it. Three entities are exempt. Online and the PW1 Low Battery
+Alert never go unavailable, and the Alert event must accept an alert found by
+the recovery poll, which is written before that poll counts as a success.
+Automations on leak sensors should therefore accept `unavailable` to `on` as
+well as `off` to `on`, as the Water Leak Response blueprint does.
 
 ## Current flow rate fallback
 

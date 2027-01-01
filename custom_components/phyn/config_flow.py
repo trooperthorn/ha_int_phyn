@@ -2,8 +2,7 @@
 import homeassistant.helpers.config_validation as cv
 import probatio
 from aiophyn import async_get_api
-from aiophyn.errors import RequestError
-from botocore.exceptions import ClientError
+from aiophyn.errors import AuthenticationError, RequestError
 from homeassistant import config_entries, core, exceptions
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -34,6 +33,7 @@ from .const import (
     MIN_LOCAL_POLL_INTERVAL,
     MIN_UPDATE_INTERVAL,
 )
+from .exceptions import is_login_rejected
 from .jnap import (
     JnapConnectionError,
     JnapError,
@@ -55,18 +55,20 @@ REAUTH_SCHEMA = probatio.Schema({
 async def _get_api_and_homes(hass: core.HomeAssistant, username: str, password: str):
     """Authenticate and return (api, homes).
 
-    Raises CannotConnect or propagates ClientError on auth failure.
+    Raises InvalidAuth when the login is rejected, else CannotConnect.
     """
     session = async_get_clientsession(hass)
     try:
         api = await async_get_api(
             username, password, phyn_brand="phyn", session=session
         )
-    except RequestError as request_error:
-        LOGGER.error("Error connecting to the Phyn API: %s", request_error)
-        raise CannotConnect from request_error
+        homes = await api.home.get_homes(username)
+    except (AuthenticationError, RequestError) as error:
+        if is_login_rejected(error):
+            raise InvalidAuth from error
+        LOGGER.error("Error connecting to the Phyn API: %s", error)
+        raise CannotConnect from error
 
-    homes = await api.home.get_homes(username)
     return api, homes
 
 
@@ -192,11 +194,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     user_input[CONF_USERNAME],
                     user_input[CONF_PASSWORD],
                 )
-            except ClientError as error:
-                if error.response['Error']['Code'] == "NotAuthorizedException":
-                    errors["base"] = "invalid_auth"
-                else:
-                    errors["base"] = "cannot_connect"
+            except InvalidAuth:
+                errors["base"] = "invalid_auth"
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             else:
@@ -242,29 +241,31 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_reauth_confirm(self, user_input=None):
         errors = {}
         if user_input is not None:
-            reauth_entry = self._get_reauth_entry()
+            # Reconfigure also lands here when the saved login is rejected.
+            entry = (
+                self._get_reconfigure_entry()
+                if self.source == config_entries.SOURCE_RECONFIGURE
+                else self._get_reauth_entry()
+            )
             try:
                 await _get_api_and_homes(
                     self.hass,
                     user_input[CONF_USERNAME],
                     user_input[CONF_PASSWORD],
                 )
-            except ClientError as error:
-                if error.response['Error']['Code'] == "NotAuthorizedException":
-                    errors["base"] = "invalid_auth"
-                else:
-                    errors["base"] = "cannot_connect"
+            except InvalidAuth:
+                errors["base"] = "invalid_auth"
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             else:
                 result = self.async_update_and_abort(
-                    reauth_entry,
+                    entry,
                     data_updates={
                         CONF_USERNAME: user_input[CONF_USERNAME],
                         CONF_PASSWORD: user_input[CONF_PASSWORD],
                     },
                 )
-                self.hass.config_entries.async_schedule_reload(reauth_entry.entry_id)
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
                 return result
 
         return self.async_show_form(
@@ -287,7 +288,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             password = reconfigure_entry.data[CONF_PASSWORD]
             try:
                 _, homes = await _get_api_and_homes(self.hass, username, password)
-            except (ClientError, CannotConnect):
+            except (InvalidAuth, CannotConnect):
                 return await self.async_step_reauth_confirm()
 
             self._homes = homes
@@ -318,6 +319,10 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 class CannotConnect(exceptions.HomeAssistantError):
     """Error to indicate we cannot connect."""
+
+
+class InvalidAuth(exceptions.HomeAssistantError):
+    """Error to indicate the username or password was rejected."""
 
 
 class PhynOptionsFlow(config_entries.OptionsFlow):

@@ -203,3 +203,8 @@ is the Wi-Fi MAC UniFi sees. On a Phyn Plus the Wi-Fi radio is the device id
 plus one (for example id `AABBCC000084`, UniFi client `aa:bb:cc:00:00:85`),
 so both addresses are presented. Core merges new connections into the
 existing device on the next setup.
+
+DHCP discovery sees only the Wi-Fi MAC, so it cannot match a Phyn Plus by
+that address. It asks the device for its id over the local API and matches on
+the answer. A device that does not answer or gives no id is dropped without a
+card.

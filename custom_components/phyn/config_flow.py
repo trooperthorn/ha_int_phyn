@@ -135,11 +135,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_dhcp(self, discovery_info: DhcpServiceInfo):
         """Handle a DHCP-discovered Phyn Plus (MAC OUI 28:F5:37).
 
-        If the device belongs to an already-configured account, verify its
-        local JNAP endpoint and store/refresh the device's local host so
-        local access follows IP changes automatically. Otherwise verify it
-        really is a Phyn device (the OUI is a shared IEEE block) and offer
-        account setup.
+        The device is asked for its id over JNAP, because a Phyn Plus leases
+        its address with a different MAC (the id plus one) and the OUI is a
+        shared IEEE block. If the id belongs to a configured account, store
+        or refresh the device's local host so local access follows IP changes
+        automatically. Otherwise offer account setup.
         """
         mac = normalize_mac(discovery_info.macaddress)
         host = discovery_info.ip
@@ -148,21 +148,25 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         # De-duplicate concurrent discovery flows for the same device.
         await self.async_set_unique_id(f"phyn_local_{mac}")
 
+        try:
+            info = await async_verify_device(host)
+        except JnapError as err:
+            LOGGER.debug("Discovered device failed JNAP verification: %s", err)
+            return self.async_abort(reason="not_phyn_local")
+        reported = normalize_mac(str(info.get("deviceID", "")))
+        if not reported:
+            return self.async_abort(reason="not_phyn_local")
+
         for entry in self._async_current_entries(include_ignore=False):
             device_ids: list[str] = entry.data.get(CONF_DEVICE_IDS, [])
             matched = next(
-                (d for d in device_ids if normalize_mac(d) == mac), None
+                (d for d in device_ids if normalize_mac(d) == reported), None
             )
             if matched is None:
                 continue
             current_hosts: dict = entry.options.get(CONF_LOCAL_HOSTS, {})
             if current_hosts.get(matched) == host:
                 return self.async_abort(reason="already_configured")
-            try:
-                await async_verify_device(host, expected_device_id=matched)
-            except JnapError as err:
-                LOGGER.debug("Discovered device failed JNAP verification: %s", err)
-                return self.async_abort(reason="not_phyn_local")
             self.hass.config_entries.async_update_entry(
                 entry,
                 options={
@@ -175,13 +179,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
             return self.async_abort(reason="local_host_configured")
 
-        # Unknown device: confirm it speaks Phyn JNAP before prompting for
-        # account setup, so random devices in the shared OUI block don't
-        # generate discovery noise.
-        try:
-            await async_verify_device(host)
-        except JnapError:
-            return self.async_abort(reason="not_phyn_local")
+        # Checked last so an ignored card does not block the local setup above.
+        self._abort_if_unique_id_configured()
         return await self.async_step_user()
 
     async def async_step_user(self, user_input=None):
